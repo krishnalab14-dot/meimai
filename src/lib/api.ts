@@ -1,0 +1,521 @@
+import { Article, CategoryId, ScheduledTopic, NewsletterSubscriber, CategoryInfo, AdminStats, SiteSettings } from '../types';
+
+export interface FetchArticlesParams {
+  category?: string;
+  search?: string;
+  page?: number;
+  limit?: number;
+  featured?: boolean;
+  status?: 'all' | 'published' | 'draft' | string;
+}
+
+export interface FetchArticlesResponse {
+  articles: Article[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+export interface GenerateArticleParams {
+  topic: string;
+  category: CategoryId;
+  customInstructions?: string;
+}
+
+export interface GeneratedArticleResult {
+  title: string;
+  excerpt: string;
+  content_markdown: string;
+  tags: string[];
+  reading_time: number;
+  suggestedThumbnail: string;
+  suggestedImageKeyword: string;
+}
+
+export interface AdminLoginResponse {
+  success: boolean;
+  token?: string;
+  message: string;
+}
+
+export interface AdminSessionResponse {
+  isAdmin: boolean;
+}
+
+export class ApiError extends Error {
+  status: number;
+  data?: any;
+
+  constructor(message: string, status: number = 500, data?: any) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+  }
+}
+
+const ADMIN_TOKEN_KEY = 'meimai_admin_token_v1';
+
+export function getStoredAdminToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return localStorage.getItem(ADMIN_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredAdminToken(token: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (token) {
+      localStorage.setItem(ADMIN_TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(ADMIN_TOKEN_KEY);
+    }
+  } catch (err) {
+    console.error('Failed to save admin token:', err);
+  }
+}
+
+/**
+ * Core API Client with unified error interception and parsing
+ */
+async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+  const token = getStoredAdminToken();
+  const defaultHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(token ? { 'Authorization': `Bearer ${token}`, 'x-admin-token': token } : {}),
+    ...(options.headers as Record<string, string>),
+  };
+
+  const config: RequestInit = {
+    ...options,
+    credentials: options.credentials || 'include',
+    headers: defaultHeaders,
+  };
+
+  try {
+    const response = await fetch(endpoint, config);
+
+    // Handle 204 No Content
+    if (response.status === 204) {
+      return {} as T;
+    }
+
+    let responseData: any = null;
+    const contentType = response.headers.get('content-type');
+    if (contentType && contentType.includes('application/json')) {
+      responseData = await response.json().catch(() => null);
+    } else {
+      responseData = await response.text().catch(() => null);
+    }
+
+    if (!response.ok) {
+      let errorMessage = 'கோரிக்கையை நிறைவேற்ற முடியவில்லை (Request failed).';
+      
+      if (typeof responseData === 'object' && responseData !== null && responseData.error) {
+        errorMessage = responseData.error;
+      } else if (response.status === 401) {
+        errorMessage = 'அனுமதி மறுக்கப்பட்டது. தயவுசெய்து நிர்வாகியாக உள்நுழையவும் (Unauthorized).';
+      } else if (response.status === 404) {
+        errorMessage = 'கோரப்பட்ட தகவல் கிடைக்கவில்லை (Resource not found).';
+      } else if (response.status === 500) {
+        errorMessage = 'சேவையகத்தில் பிழை ஏற்பட்டுள்ளது (Internal server error).';
+      } else if (response.statusText) {
+        errorMessage = response.statusText;
+      }
+
+      throw new ApiError(errorMessage, response.status, responseData);
+    }
+
+    return responseData as T;
+  } catch (error: any) {
+    if (error instanceof ApiError) {
+      throw error;
+    }
+    // Network or connection errors
+    throw new ApiError(
+      error.message || 'இணைப்பில் பிழை ஏற்பட்டது. இணைய இணைப்பை சரிபார்க்கவும் (Network error).',
+      0,
+      error
+    );
+  }
+}
+
+// ----------------------------------------------------
+// Article API Endpoints
+// ----------------------------------------------------
+
+export async function fetchArticles(params: FetchArticlesParams = {}): Promise<FetchArticlesResponse> {
+  const query = new URLSearchParams();
+  if (params.category && params.category !== 'all') {
+    query.set('category', params.category);
+  }
+  if (params.search && params.search.trim()) {
+    query.set('search', params.search.trim());
+  }
+  if (params.page) {
+    query.set('page', String(params.page));
+  }
+  if (params.limit !== undefined) {
+    query.set('limit', String(params.limit));
+  }
+  if (params.featured) {
+    query.set('featured', 'true');
+  }
+  if (params.status) {
+    query.set('status', params.status);
+  }
+
+  const queryString = query.toString() ? `?${query.toString()}` : '';
+  return request<FetchArticlesResponse>(`/api/articles${queryString}`, { method: 'GET' });
+}
+
+export async function fetchArticleByIdOrSlug(idOrSlug: string): Promise<Article> {
+  return request<Article>(`/api/articles/${encodeURIComponent(idOrSlug)}`, { method: 'GET' });
+}
+
+export async function createArticleApi(article: Partial<Article>): Promise<Article> {
+  const res = await request<{ success: boolean; article: Article }>('/api/articles', {
+    method: 'POST',
+    body: JSON.stringify(article),
+  });
+  return res.article;
+}
+
+export async function updateArticleApi(id: string, updates: Partial<Article>): Promise<Article> {
+  const res = await request<{ success: boolean; article: Article }>(`/api/articles/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(updates),
+  });
+  return res.article;
+}
+
+export async function deleteArticleApi(id: string): Promise<{ success: boolean; id: string }> {
+  return request<{ success: boolean; id: string }>(`/api/articles/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function likeArticle(id: string, action: 'increment' | 'decrement' = 'increment'): Promise<{ success: boolean; likes: number }> {
+  return request<{ success: boolean; likes: number }>(`/api/articles/${encodeURIComponent(id)}/like`, {
+    method: 'POST',
+    body: JSON.stringify({ action }),
+  });
+}
+
+// Alias for compatibility
+export const likeArticleApi = likeArticle;
+
+export async function viewArticle(id: string): Promise<{ success: boolean; views: number }> {
+  return request<{ success: boolean; views: number }>(`/api/articles/${encodeURIComponent(id)}/view`, {
+    method: 'POST',
+  });
+}
+
+// Alias for compatibility
+export const viewArticleApi = viewArticle;
+
+export async function resetArticlesApi(): Promise<{ success: boolean; articles: Article[] }> {
+  return request<{ success: boolean; articles: Article[] }>('/api/articles/reset', {
+    method: 'POST',
+  });
+}
+
+// ----------------------------------------------------
+// AI Generation API Endpoints
+// ----------------------------------------------------
+
+export async function generateArticleWithAI(params: GenerateArticleParams): Promise<GeneratedArticleResult> {
+  return request<GeneratedArticleResult>('/api/generate-article', {
+    method: 'POST',
+    body: JSON.stringify({
+      topic: params.topic.trim(),
+      category: params.category,
+      customInstructions: params.customInstructions?.trim() || '',
+    }),
+  });
+}
+
+// Alias
+export const generateArticleApi = generateArticleWithAI;
+
+export interface GenerateStreamCallbacks {
+  onStart?: (message: string) => void;
+  onChunk?: (chunkText: string, accumulatedLength: number) => void;
+  onComplete?: (article: GeneratedArticleResult) => void;
+  onError?: (error: Error) => void;
+}
+
+export async function generateArticleStreamApi(
+  params: GenerateArticleParams,
+  callbacks: GenerateStreamCallbacks = {}
+): Promise<GeneratedArticleResult> {
+  const token = getStoredAdminToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(token ? { 'Authorization': `Bearer ${token}`, 'x-admin-token': token } : {}),
+  };
+
+  const response = await fetch('/api/generate-article-stream', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      topic: params.topic.trim(),
+      category: params.category,
+      customInstructions: params.customInstructions?.trim() || '',
+    }),
+  });
+
+  if (!response.ok) {
+    let errorText = 'கட்டுரை உருவாக்கம் தோல்வியடைந்தது.';
+    try {
+      const errJson = await response.json();
+      errorText = errJson.error || errorText;
+    } catch {
+      errorText = response.statusText || errorText;
+    }
+    const err = new ApiError(errorText, response.status);
+    callbacks.onError?.(err);
+    throw err;
+  }
+
+  if (!response.body) {
+    const err = new ApiError('No response body available for stream', response.status);
+    callbacks.onError?.(err);
+    throw err;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let completedArticle: GeneratedArticleResult | null = null;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || ''; // Keep remainder in buffer
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || !trimmed.startsWith('data: ')) continue;
+        const jsonStr = trimmed.substring(6).trim();
+        if (!jsonStr) continue;
+
+        try {
+          const event = JSON.parse(jsonStr);
+          if (event.type === 'start') {
+            callbacks.onStart?.(event.message || '');
+          } else if (event.type === 'chunk') {
+            callbacks.onChunk?.(event.text || '', event.accumulatedLength || 0);
+          } else if (event.type === 'complete') {
+            completedArticle = event.data;
+            callbacks.onComplete?.(event.data);
+          } else if (event.type === 'error') {
+            const err = new ApiError(event.error || 'Unknown streaming error');
+            callbacks.onError?.(err);
+            throw err;
+          }
+        } catch (parseErr: any) {
+          if (parseErr instanceof ApiError) throw parseErr;
+          console.warn('Failed to parse SSE line:', jsonStr, parseErr);
+        }
+      }
+    }
+
+    if (!completedArticle) {
+      throw new ApiError('AI உருவாக்கம் முழுமையடையாமல் முடிந்தது.');
+    }
+    return completedArticle;
+  } catch (err: any) {
+    callbacks.onError?.(err);
+    throw err;
+  }
+}
+
+
+// ----------------------------------------------------
+// Admin Auth API Endpoints
+// ----------------------------------------------------
+
+export async function adminLogin(password: string): Promise<AdminLoginResponse> {
+  const res = await request<AdminLoginResponse>('/api/admin/login', {
+    method: 'POST',
+    body: JSON.stringify({ password }),
+  });
+  if (res?.success && res?.token) {
+    saveStoredAdminToken(res.token);
+  }
+  return res;
+}
+
+export async function adminLogout(): Promise<{ success: boolean; message: string }> {
+  return request<{ success: boolean; message: string }>('/api/admin/logout', {
+    method: 'POST',
+  });
+}
+
+export async function checkAdminSession(): Promise<AdminSessionResponse> {
+  return request<AdminSessionResponse>('/api/admin/session', {
+    method: 'GET',
+  });
+}
+
+// ----------------------------------------------------
+// Bookmarks Storage & Helpers
+// ----------------------------------------------------
+
+const BOOKMARKS_STORAGE_KEY = 'meimai_bookmarked_ids_v1';
+const LIKES_STORAGE_KEY = 'meimai_liked_ids_v1';
+
+export function getStoredBookmarks(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const data = localStorage.getItem(BOOKMARKS_STORAGE_KEY);
+    return data ? JSON.parse(data) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveStoredBookmarks(bookmarks: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(BOOKMARKS_STORAGE_KEY, JSON.stringify(bookmarks));
+  } catch (err) {
+    console.error('Failed to save bookmarks:', err);
+  }
+}
+
+export function saveBookmark(articleId: string): string[] {
+  const current = getStoredBookmarks();
+  const updated = current.includes(articleId)
+    ? current.filter(id => id !== articleId)
+    : [...current, articleId];
+  saveStoredBookmarks(updated);
+  return updated;
+}
+
+export function getStoredLikes(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const data = localStorage.getItem(LIKES_STORAGE_KEY);
+    return data ? JSON.parse(data) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveStoredLikes(likes: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(LIKES_STORAGE_KEY, JSON.stringify(likes));
+  } catch (err) {
+    console.error('Failed to save likes:', err);
+  }
+}
+
+// ----------------------------------------------------
+// Scheduled Topics API Endpoints
+// ----------------------------------------------------
+
+export async function fetchScheduledTopicsApi(): Promise<ScheduledTopic[]> {
+  const data = await request<{ topics: ScheduledTopic[] }>('/api/scheduled', { method: 'GET' });
+  return data.topics || [];
+}
+
+export async function saveScheduledTopicApi(topic: Partial<ScheduledTopic>): Promise<void> {
+  await request<void>('/api/scheduled', {
+    method: 'POST',
+    body: JSON.stringify(topic),
+  });
+}
+
+export async function deleteScheduledTopicApi(id: string): Promise<void> {
+  await request<void>(`/api/scheduled/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+// ----------------------------------------------------
+// Newsletter API Endpoints
+// ----------------------------------------------------
+
+export async function fetchNewsletterSubscribersApi(): Promise<{ subscribers: NewsletterSubscriber[]; total: number }> {
+  return request<{ subscribers: NewsletterSubscriber[]; total: number }>('/api/newsletter', { method: 'GET' });
+}
+
+export async function subscribeNewsletterApi(email: string): Promise<{ success: boolean; alreadySubscribed: boolean; message: string }> {
+  return request<{ success: boolean; alreadySubscribed: boolean; message: string }>('/api/newsletter', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  });
+}
+
+export async function deleteSubscriberApi(email: string): Promise<{ success: boolean; message: string }> {
+  return request<{ success: boolean; message: string }>(`/api/newsletter/${encodeURIComponent(email)}`, {
+    method: 'DELETE',
+  });
+}
+
+// ----------------------------------------------------
+// Categories API Endpoints
+// ----------------------------------------------------
+
+export async function fetchCategoriesApi(): Promise<CategoryInfo[]> {
+  const res = await request<{ categories: CategoryInfo[] }>('/api/categories', { method: 'GET' });
+  return res.categories || [];
+}
+
+export async function createCategoryApi(category: Partial<CategoryInfo>): Promise<{ success: boolean; message: string }> {
+  return request<{ success: boolean; message: string }>('/api/categories', {
+    method: 'POST',
+    body: JSON.stringify(category),
+  });
+}
+
+export async function updateCategoryApi(id: string, updates: Partial<CategoryInfo>): Promise<{ success: boolean; message: string }> {
+  return request<{ success: boolean; message: string }>(`/api/categories/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(updates),
+  });
+}
+
+export async function deleteCategoryApi(id: string): Promise<{ success: boolean; message: string }> {
+  return request<{ success: boolean; message: string }>(`/api/categories/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+// ----------------------------------------------------
+// Admin Stats & Settings API Endpoints
+// ----------------------------------------------------
+
+export async function fetchAdminStatsApi(): Promise<AdminStats> {
+  return request<AdminStats>('/api/admin/stats', { method: 'GET' });
+}
+
+export async function fetchAdminSettingsApi(): Promise<{ settings: SiteSettings }> {
+  return request<{ settings: SiteSettings }>('/api/admin/settings', { method: 'GET' });
+}
+
+export async function updateAdminSettingsApi(settings: Partial<SiteSettings>): Promise<{ success: boolean; settings: SiteSettings; message: string }> {
+  return request<{ success: boolean; settings: SiteSettings; message: string }>('/api/admin/settings', {
+    method: 'PUT',
+    body: JSON.stringify(settings),
+  });
+}
+
+export async function changeAdminPasswordApi(currentPassword: string, newPassword: string): Promise<{ success: boolean; message: string }> {
+  return request<{ success: boolean; message: string }>('/api/admin/change-password', {
+    method: 'POST',
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+}
+

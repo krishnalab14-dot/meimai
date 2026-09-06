@@ -447,6 +447,10 @@ export async function deleteScheduledTopicApi(id: string): Promise<void> {
 // Newsletter API Endpoints
 // ----------------------------------------------------
 
+export async function fetchNewsletterCountApi(): Promise<{ total: number }> {
+  return request<{ total: number }>('/api/newsletter/count', { method: 'GET' });
+}
+
 export async function fetchNewsletterSubscribersApi(): Promise<{ subscribers: NewsletterSubscriber[]; total: number }> {
   return request<{ subscribers: NewsletterSubscriber[]; total: number }>('/api/newsletter', { method: 'GET' });
 }

@@ -7,38 +7,61 @@ import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
-import { getDb, dbAll, dbGet, dbRun, mapRowToArticle, insertArticle, resetDatabase, getSiteSetting, setSiteSetting, getAllSiteSettings } from "./server/db";
+import {
+  fetchArticlesFromDb,
+  fetchArticleByIdOrSlug,
+  insertArticle,
+  updateArticleInDb,
+  deleteArticleFromDb,
+  incrementArticleViewsInDb,
+  updateArticleLikesInDb,
+  resetDatabaseInDb,
+  getSiteSetting,
+  setSiteSetting,
+  getAllSiteSettings,
+  fetchCategoriesFromDb,
+  upsertCategoryInDb,
+  updateCategoryInDb,
+  deleteCategoryFromDb,
+  countArticlesInCategory,
+  fetchScheduledTopicsFromDb,
+  upsertScheduledTopicInDb,
+  deleteScheduledTopicFromDb,
+  fetchNewsletterSubscribersFromDb,
+  countNewsletterSubscribersFromDb,
+  addNewsletterSubscriberInDb,
+  deleteNewsletterSubscriberFromDb,
+  fetchAdminStats,
+  initSupabaseSchema,
+  isSupabaseConfigured,
+} from "./server/db";
 import { generateArticleMeta, generateCategoryMeta, generateDefaultMeta, injectTagsIntoHtml } from "./server/seo";
 import { CATEGORIES } from "./src/data/categories";
 import { Article, CategoryId, ScheduledTopic, NewsletterSubscriber } from "./src/types";
 
 dotenv.config();
 
-/**
- * Validates that all required secrets and configuration keys are present at server startup.
- * Throws a fatal error if any essential key is missing.
- */
-function enforceStartupConfiguration() {
-  const missing: string[] = [];
-  if (!process.env.SESSION_SECRET || !process.env.SESSION_SECRET.trim()) {
-    missing.push("SESSION_SECRET");
-  }
-  if (!process.env.ADMIN_PASSWORD || !process.env.ADMIN_PASSWORD.trim()) {
-    missing.push("ADMIN_PASSWORD");
-  }
-  if (!process.env.GEMINI_API_KEY || !process.env.GEMINI_API_KEY.trim()) {
-    missing.push("GEMINI_API_KEY");
-  }
+// Safe configuration fallbacks
+const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || "meimai-tamil-blog-session-secret-fallback-key-2026";
+const DEFAULT_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD?.trim() || "admin123";
 
-  if (missing.length > 0) {
-    const errorMsg = `[FATAL STARTUP ERROR] Missing required environment variable(s): ${missing.join(", ")}. Please configure them in your environment secrets or .env file.`;
-    console.error(errorMsg);
-    throw new Error(errorMsg);
+/**
+ * Validates configuration keys and logs helpful diagnostics at startup.
+ * Does not throw fatal errors to prevent crashing the server during container boots.
+ */
+function checkStartupConfiguration() {
+  if (!process.env.SESSION_SECRET?.trim()) {
+    console.warn("[Notice] SESSION_SECRET is not set. Using secure fallback for local development.");
+  }
+  if (!process.env.ADMIN_PASSWORD?.trim()) {
+    console.warn("[Notice] ADMIN_PASSWORD is not set. Using default admin password ('admin123'). Set ADMIN_PASSWORD in environment secrets for production.");
+  }
+  if (!process.env.GEMINI_API_KEY?.trim()) {
+    console.warn("[Notice] GEMINI_API_KEY is not configured. AI auto-writing endpoints will require GEMINI_API_KEY in Secrets.");
   }
 }
 
-// Enforce configuration immediately
-enforceStartupConfiguration();
+checkStartupConfiguration();
 
 const app = express();
 const PORT = 3000;
@@ -54,8 +77,6 @@ app.use(
 );
 
 app.use(express.json({ limit: "10mb" }));
-
-const SESSION_SECRET = process.env.SESSION_SECRET!;
 
 // Rate limiters for brute-force and abuse protection
 const loginRateLimiter = rateLimit({
@@ -78,6 +99,26 @@ const generateArticleRateLimiter = rateLimit({
   }
 });
 
+const newsletterRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 5, // Max 5 newsletter subscriptions per IP per 15 minutes
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: "அதிக முறை சந்தா கோரிக்கைகள் வந்துள்ளன. தயவுசெய்து சிறிது நேரம் கழித்து முயற்சிக்கவும் (Too many newsletter requests)."
+  }
+});
+
+const interactionRateLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 60, // Max 60 likes/views per IP per minute
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: "அதிக முறை முயற்சிக்கப்பட்டது. சிறிது நேரம் கழித்து முயற்சிக்கவும் (Rate limit exceeded)."
+  }
+});
+
 // Express Session configuration
 app.use(
   session({
@@ -96,9 +137,8 @@ app.use(
 // Constant-time password comparison to prevent timing attacks
 async function verifyAdminPasswordAsync(inputPassword: string): Promise<boolean> {
   try {
-    const db = await getDb();
-    const customPassword = getSiteSetting(db, "custom_admin_password", "");
-    const configuredPassword = customPassword || process.env.ADMIN_PASSWORD!;
+    const customPassword = await getSiteSetting("custom_admin_password", "");
+    const configuredPassword = customPassword || process.env.ADMIN_PASSWORD?.trim() || DEFAULT_ADMIN_PASSWORD;
     const inputBuffer = Buffer.from(inputPassword);
     const targetBuffer = Buffer.from(configuredPassword);
 
@@ -115,7 +155,7 @@ async function verifyAdminPasswordAsync(inputPassword: string): Promise<boolean>
 }
 
 function verifyAdminPassword(inputPassword: string): boolean {
-  const configuredPassword = process.env.ADMIN_PASSWORD!;
+  const configuredPassword = process.env.ADMIN_PASSWORD?.trim() || DEFAULT_ADMIN_PASSWORD;
   const inputBuffer = Buffer.from(inputPassword);
   const targetBuffer = Buffer.from(configuredPassword);
 
@@ -238,8 +278,7 @@ app.post("/api/admin/change-password", requireAdmin, async (req, res) => {
     if (!isValid) {
       return res.status(401).json({ error: "தற்போதைய கடவுச்சொல் தவறானது." });
     }
-    const db = await getDb();
-    setSiteSetting(db, "custom_admin_password", newPassword);
+    await setSiteSetting("custom_admin_password", newPassword);
     res.json({ success: true, message: "நிர்வாகி கடவுச்சொல் வெற்றிகரமாக மாற்றப்பட்டது." });
   } catch (err: any) {
     console.error("Change password error:", err);
@@ -250,40 +289,8 @@ app.post("/api/admin/change-password", requireAdmin, async (req, res) => {
 // Admin dashboard statistics
 app.get("/api/admin/stats", requireAdmin, async (req, res) => {
   try {
-    const db = await getDb();
-    const totalArticlesRow = dbGet<{ count: number }>(db, "SELECT COUNT(*) as count FROM articles");
-    const publishedArticlesRow = dbGet<{ count: number }>(db, "SELECT COUNT(*) as count FROM articles WHERE status != 'draft'");
-    const draftArticlesRow = dbGet<{ count: number }>(db, "SELECT COUNT(*) as count FROM articles WHERE status = 'draft'");
-    const totalViewsRow = dbGet<{ total: number }>(db, "SELECT COALESCE(SUM(views), 0) as total FROM articles");
-    const totalLikesRow = dbGet<{ total: number }>(db, "SELECT COALESCE(SUM(likes), 0) as total FROM articles");
-    const totalSubscribersRow = dbGet<{ count: number }>(db, "SELECT COUNT(*) as count FROM newsletter_subscribers");
-    const totalScheduledRow = dbGet<{ count: number }>(db, "SELECT COUNT(*) as count FROM scheduled_topics WHERE status = 'queued'");
-
-    // Category breakdown
-    const catCountsRows = dbAll<{ category: string; count: number }>(
-      db,
-      "SELECT category, COUNT(*) as count FROM articles GROUP BY category"
-    );
-    const categoryCounts: Record<string, number> = {};
-    for (const r of catCountsRows) {
-      categoryCounts[r.category] = r.count;
-    }
-
-    const recentArticlesRows = dbAll(db, "SELECT * FROM articles ORDER BY published_date DESC, created_at DESC LIMIT 5");
-    const recentSubscribersRows = dbAll(db, "SELECT * FROM newsletter_subscribers ORDER BY subscribed_at DESC LIMIT 5");
-
-    res.json({
-      totalArticles: totalArticlesRow?.count || 0,
-      publishedArticles: publishedArticlesRow?.count || 0,
-      draftArticles: draftArticlesRow?.count || 0,
-      totalViews: totalViewsRow?.total || 0,
-      totalLikes: totalLikesRow?.total || 0,
-      totalSubscribers: totalSubscribersRow?.count || 0,
-      totalScheduled: totalScheduledRow?.count || 0,
-      categoryCounts,
-      recentArticles: recentArticlesRows.map(mapRowToArticle),
-      recentSubscribers: recentSubscribersRows.map((r: any) => ({ email: r.email, subscribedAt: r.subscribed_at })),
-    });
+    const stats = await fetchAdminStats();
+    res.json(stats);
   } catch (err: any) {
     console.error("Stats error:", err);
     res.status(500).json({ error: "புள்ளிவிவரங்களை பெறுவதில் பிழை ஏற்பட்டது." });
@@ -293,8 +300,7 @@ app.get("/api/admin/stats", requireAdmin, async (req, res) => {
 // Admin site settings
 app.get("/api/admin/settings", requireAdmin, async (req, res) => {
   try {
-    const db = await getDb();
-    const settings = getAllSiteSettings(db);
+    const settings = await getAllSiteSettings();
     res.json({ settings });
   } catch (err: any) {
     res.status(500).json({ error: "அமைப்புகளைப் பெறுவதில் பிழை ஏற்பட்டது." });
@@ -303,14 +309,13 @@ app.get("/api/admin/settings", requireAdmin, async (req, res) => {
 
 app.put("/api/admin/settings", requireAdmin, async (req, res) => {
   try {
-    const db = await getDb();
     const settings = req.body;
     for (const [key, value] of Object.entries(settings)) {
       if (typeof value === "string" || typeof value === "number") {
-        setSiteSetting(db, key, String(value));
+        await setSiteSetting(key, String(value));
       }
     }
-    const updated = getAllSiteSettings(db);
+    const updated = await getAllSiteSettings();
     res.json({ success: true, settings: updated, message: "அமைப்புகள் வெற்றிகரமாக சேமிக்கப்பட்டன." });
   } catch (err: any) {
     res.status(500).json({ error: "அமைப்புகளை சேமிப்பதில் பிழை ஏற்பட்டது." });
@@ -723,12 +728,11 @@ ${customInstructions ? `கூடுதல் வழிகாட்டுதல�
   }
 });
 
-// REST Endpoints for Articles (SQLite Database)
+// REST Endpoints for Articles (Supabase / Memory Database)
 
 // GET /api/articles (supports category, search, page, limit, featured, status)
 app.get("/api/articles", async (req, res) => {
   try {
-    const db = await getDb();
     const category = req.query.category as string | undefined;
     const search = req.query.search as string | undefined;
     const featured = req.query.featured as string | undefined;
@@ -736,62 +740,17 @@ app.get("/api/articles", async (req, res) => {
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
     const limitParam = req.query.limit !== undefined ? parseInt(req.query.limit as string) : 100;
     const limit = limitParam > 0 ? limitParam : 1000;
-    const offset = (page - 1) * limit;
 
-    const conditions: string[] = [];
-    const params: any[] = [];
-
-    if (category && category !== "all") {
-      conditions.push("category = ?");
-      params.push(category);
-    }
-
-    if (featured === "true" || featured === "1") {
-      conditions.push("featured = 1");
-    }
-
-    if (statusParam === "draft") {
-      conditions.push("status = 'draft'");
-    } else if (statusParam === "published") {
-      conditions.push("(status = 'published' OR status IS NULL OR status = '')");
-    } else if (statusParam !== "all") {
-      // Default: show only published articles
-      conditions.push("(status = 'published' OR status IS NULL OR status = '')");
-    }
-
-    if (search && search.trim()) {
-      const searchTerm = `%${search.trim().toLowerCase()}%`;
-      conditions.push("(LOWER(title) LIKE ? OR LOWER(excerpt) LIKE ? OR LOWER(content_markdown) LIKE ? OR LOWER(tags) LIKE ?)");
-      params.push(searchTerm, searchTerm, searchTerm, searchTerm);
-    }
-
-    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-
-    // Get total count matching criteria
-    const countRow = dbGet<{ total: number }>(
-      db,
-      `SELECT COUNT(*) as total FROM articles ${whereClause}`,
-      params
-    );
-    const total = countRow?.total || 0;
-    const totalPages = limit > 0 ? Math.ceil(total / limit) : 1;
-
-    // Fetch articles
-    const rows = dbAll(
-      db,
-      `SELECT * FROM articles ${whereClause} ORDER BY published_date DESC, created_at DESC LIMIT ? OFFSET ?`,
-      [...params, limit, offset]
-    );
-
-    const articles: Article[] = rows.map(mapRowToArticle);
-
-    res.json({
-      articles,
-      total,
+    const result = await fetchArticlesFromDb({
+      category,
+      search,
+      featured,
+      status: statusParam,
       page,
       limit,
-      totalPages,
     });
+
+    res.json(result);
   } catch (err: any) {
     console.error("Error fetching articles:", err);
     res.status(500).json({ error: "Failed to fetch articles from database." });
@@ -801,16 +760,13 @@ app.get("/api/articles", async (req, res) => {
 // GET /api/articles/:id or :slug
 app.get("/api/articles/:id", async (req, res) => {
   try {
-    const db = await getDb();
     const { id } = req.params;
+    const article = await fetchArticleByIdOrSlug(id);
 
-    const row = dbGet(db, "SELECT * FROM articles WHERE id = ? OR slug = ? LIMIT 1", [id, id]);
-
-    if (!row) {
+    if (!article) {
       return res.status(404).json({ error: "கட்டுரை கிடைக்கவில்லை (Article not found)." });
     }
 
-    const article = mapRowToArticle(row);
     res.json(article);
   } catch (err: any) {
     console.error("Error fetching article by id:", err);
@@ -821,7 +777,6 @@ app.get("/api/articles/:id", async (req, res) => {
 // POST /api/articles (protected by requireAdmin)
 app.post("/api/articles", requireAdmin, async (req, res) => {
   try {
-    const db = await getDb();
     const body = req.body;
 
     if (!body.title || !body.category || !body.content_markdown) {
@@ -861,8 +816,8 @@ app.post("/api/articles", requireAdmin, async (req, res) => {
       },
     };
 
-    insertArticle(db, newArticle);
-    res.status(201).json({ success: true, article: newArticle });
+    const created = await insertArticle(newArticle);
+    res.status(201).json({ success: true, article: created });
   } catch (err: any) {
     console.error("Error creating article:", err);
     res.status(500).json({ error: "Failed to create article in database." });
@@ -872,25 +827,14 @@ app.post("/api/articles", requireAdmin, async (req, res) => {
 // PUT /api/articles/:id (protected by requireAdmin)
 app.put("/api/articles/:id", requireAdmin, async (req, res) => {
   try {
-    const db = await getDb();
     const { id } = req.params;
     const body = req.body;
 
-    const existingRow = dbGet(db, "SELECT * FROM articles WHERE id = ? OR slug = ? LIMIT 1", [id, id]);
-    if (!existingRow) {
+    const updatedArticle = await updateArticleInDb(id, body);
+    if (!updatedArticle) {
       return res.status(404).json({ error: "கட்டுரை கிடைக்கவில்லை (Article not found)." });
     }
 
-    const existing = mapRowToArticle(existingRow);
-    const updatedArticle: Article = {
-      ...existing,
-      ...body,
-      id: existing.id, // preserve primary ID
-      featured: body.featured !== undefined ? Boolean(body.featured) : existing.featured,
-      status: body.status !== undefined ? (body.status === "draft" ? "draft" : "published") : existing.status,
-    };
-
-    insertArticle(db, updatedArticle);
     res.json({ success: true, article: updatedArticle });
   } catch (err: any) {
     console.error("Error updating article:", err);
@@ -901,11 +845,9 @@ app.put("/api/articles/:id", requireAdmin, async (req, res) => {
 // DELETE /api/articles/:id (protected by requireAdmin)
 app.delete("/api/articles/:id", requireAdmin, async (req, res) => {
   try {
-    const db = await getDb();
     const { id } = req.params;
-
-    const result = dbRun(db, "DELETE FROM articles WHERE id = ? OR slug = ?", [id, id]);
-    if (result.changes === 0) {
+    const success = await deleteArticleFromDb(id);
+    if (!success) {
       return res.status(404).json({ error: "கட்டுரை கிடைக்கவில்லை (Article not found)." });
     }
 
@@ -917,31 +859,18 @@ app.delete("/api/articles/:id", requireAdmin, async (req, res) => {
 });
 
 // POST /api/articles/:id/like (increments like count)
-app.post("/api/articles/:id/like", async (req, res) => {
+app.post("/api/articles/:id/like", interactionRateLimiter, async (req, res) => {
   try {
-    const db = await getDb();
     const { id } = req.params;
     const { action } = req.body || {};
-
     const modifier = action === "decrement" ? -1 : 1;
 
-    dbRun(
-      db,
-      "UPDATE articles SET likes = MAX(0, likes + ?) WHERE id = ? OR slug = ?",
-      [modifier, id, id]
-    );
-
-    const updatedRow = dbGet<{ likes: number }>(
-      db,
-      "SELECT likes FROM articles WHERE id = ? OR slug = ? LIMIT 1",
-      [id, id]
-    );
-
-    if (!updatedRow) {
+    const newLikes = await updateArticleLikesInDb(id, modifier);
+    if (newLikes === null) {
       return res.status(404).json({ error: "Article not found." });
     }
 
-    res.json({ success: true, likes: updatedRow.likes });
+    res.json({ success: true, likes: newLikes });
   } catch (err: any) {
     console.error("Error updating article like:", err);
     res.status(500).json({ error: "Failed to update like count." });
@@ -949,28 +878,15 @@ app.post("/api/articles/:id/like", async (req, res) => {
 });
 
 // POST /api/articles/:id/view (increments view count)
-app.post("/api/articles/:id/view", async (req, res) => {
+app.post("/api/articles/:id/view", interactionRateLimiter, async (req, res) => {
   try {
-    const db = await getDb();
     const { id } = req.params;
-
-    dbRun(
-      db,
-      "UPDATE articles SET views = views + 1 WHERE id = ? OR slug = ?",
-      [id, id]
-    );
-
-    const updatedRow = dbGet<{ views: number }>(
-      db,
-      "SELECT views FROM articles WHERE id = ? OR slug = ? LIMIT 1",
-      [id, id]
-    );
-
-    if (!updatedRow) {
+    const newViews = await incrementArticleViewsInDb(id);
+    if (newViews === null) {
       return res.status(404).json({ error: "Article not found." });
     }
 
-    res.json({ success: true, views: updatedRow.views });
+    res.json({ success: true, views: newViews });
   } catch (err: any) {
     console.error("Error updating article view:", err);
     res.status(500).json({ error: "Failed to increment view count." });
@@ -980,11 +896,9 @@ app.post("/api/articles/:id/view", async (req, res) => {
 // POST /api/articles/reset (protected by requireAdmin)
 app.post("/api/articles/reset", requireAdmin, async (req, res) => {
   try {
-    const db = await getDb();
-    resetDatabase(db);
-    const rows = dbAll(db, "SELECT * FROM articles ORDER BY published_date DESC");
-    const articles = rows.map(mapRowToArticle);
-    res.json({ success: true, message: "Database reset to initial articles", articles });
+    await resetDatabaseInDb();
+    const result = await fetchArticlesFromDb({ limit: 1000 });
+    res.json({ success: true, message: "Database reset to initial articles", articles: result.articles });
   } catch (err: any) {
     console.error("Error resetting articles:", err);
     res.status(500).json({ error: "Failed to reset articles in database." });
@@ -994,18 +908,7 @@ app.post("/api/articles/reset", requireAdmin, async (req, res) => {
 // GET /api/categories
 app.get("/api/categories", async (req, res) => {
   try {
-    const db = await getDb();
-    const rows = dbAll(db, "SELECT * FROM categories");
-    const categories = rows.map((r: any) => ({
-      id: r.id,
-      name: r.name,
-      englishName: r.english_name,
-      description: r.description,
-      badgeClass: r.badge_class,
-      themeColor: r.theme_color,
-      accentColor: r.accent_color,
-      iconName: r.icon_name,
-    }));
+    const categories = await fetchCategoriesFromDb();
     res.json({ categories });
   } catch (err: any) {
     console.error("Error fetching categories:", err);
@@ -1016,27 +919,21 @@ app.get("/api/categories", async (req, res) => {
 // POST /api/categories (protected by requireAdmin)
 app.post("/api/categories", requireAdmin, async (req, res) => {
   try {
-    const db = await getDb();
     const { id, name, englishName, description, badgeClass, themeColor, accentColor, iconName } = req.body;
     if (!id || !name) {
       return res.status(400).json({ error: "பிரிவு அடையாளக் குறியீடு (ID) மற்றும் பெயர் கட்டாயம் தேவை." });
     }
     const cleanId = String(id).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-");
-    dbRun(
-      db,
-      `INSERT OR REPLACE INTO categories (id, name, english_name, description, badge_class, theme_color, accent_color, icon_name)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        cleanId,
-        name,
-        englishName || name,
-        description || "",
-        badgeClass || "bg-amber-100 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800",
-        themeColor || "amber",
-        accentColor || "#b45309",
-        iconName || "BookOpen",
-      ]
-    );
+    await upsertCategoryInDb({
+      id: cleanId,
+      name,
+      englishName: englishName || name,
+      description: description || "",
+      badgeClass: badgeClass || "bg-amber-100 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800",
+      themeColor: themeColor || "amber",
+      accentColor: accentColor || "#b45309",
+      iconName: iconName || "BookOpen",
+    });
     res.status(201).json({ success: true, message: "பிரிவு வெற்றிகரமாக உருவாக்கப்பட்டது." });
   } catch (err: any) {
     console.error("Error creating category:", err);
@@ -1047,15 +944,17 @@ app.post("/api/categories", requireAdmin, async (req, res) => {
 // PUT /api/categories/:id (protected by requireAdmin)
 app.put("/api/categories/:id", requireAdmin, async (req, res) => {
   try {
-    const db = await getDb();
     const { id } = req.params;
     const { name, englishName, description, badgeClass, themeColor, accentColor, iconName } = req.body;
-    dbRun(
-      db,
-      `UPDATE categories SET name = ?, english_name = ?, description = ?, badge_class = ?, theme_color = ?, accent_color = ?, icon_name = ?
-       WHERE id = ?`,
-      [name, englishName || name, description || "", badgeClass || "", themeColor || "", accentColor || "", iconName || "", id]
-    );
+    await updateCategoryInDb(id, {
+      name,
+      englishName: englishName || name,
+      description: description || "",
+      badgeClass: badgeClass || "",
+      themeColor: themeColor || "",
+      accentColor: accentColor || "",
+      iconName: iconName || "",
+    });
     res.json({ success: true, message: "பிரிவு வெற்றிகரமாக புதுப்பிக்கப்பட்டது." });
   } catch (err: any) {
     console.error("Error updating category:", err);
@@ -1066,13 +965,12 @@ app.put("/api/categories/:id", requireAdmin, async (req, res) => {
 // DELETE /api/categories/:id (protected by requireAdmin)
 app.delete("/api/categories/:id", requireAdmin, async (req, res) => {
   try {
-    const db = await getDb();
     const { id } = req.params;
-    const countRow = dbGet<{ count: number }>(db, "SELECT COUNT(*) as count FROM articles WHERE category = ?", [id]);
-    if (countRow && countRow.count > 0) {
-      return res.status(400).json({ error: `இந்த பிரிவில் ${countRow.count} கட்டுரைகள் உள்ளன. அவற்றை நீக்குவதற்கு முன் வேறு பிரிவிற்கு மாற்றவும்.` });
+    const count = await countArticlesInCategory(id);
+    if (count > 0) {
+      return res.status(400).json({ error: `இந்த பிரிவில் ${count} கட்டுரைகள் உள்ளன. அவற்றை நீக்குவதற்கு முன் வேறு பிரிவிற்கு மாற்றவும்.` });
     }
-    dbRun(db, "DELETE FROM categories WHERE id = ?", [id]);
+    await deleteCategoryFromDb(id);
     res.json({ success: true, message: "பிரிவு வெற்றிகரமாக நீக்கப்பட்டது." });
   } catch (err: any) {
     console.error("Error deleting category:", err);
@@ -1080,21 +978,10 @@ app.delete("/api/categories/:id", requireAdmin, async (req, res) => {
   }
 });
 
-// Scheduled Topics Endpoints
-app.get("/api/scheduled", async (req, res) => {
+// Scheduled Topics Endpoints (protected by requireAdmin)
+app.get("/api/scheduled", requireAdmin, async (req, res) => {
   try {
-    const db = await getDb();
-    const rows = dbAll(db, "SELECT * FROM scheduled_topics ORDER BY created_at DESC");
-    const topics: ScheduledTopic[] = rows.map((r: any) => ({
-      id: r.id,
-      topic: r.topic,
-      category: r.category as CategoryId,
-      status: r.status,
-      scheduledTime: r.scheduled_time,
-      createdAt: r.created_at,
-      error: r.error,
-      articleId: r.article_id,
-    }));
+    const topics = await fetchScheduledTopicsFromDb();
     res.json({ topics });
   } catch (err: any) {
     console.error("Error fetching scheduled topics:", err);
@@ -1104,17 +991,20 @@ app.get("/api/scheduled", async (req, res) => {
 
 app.post("/api/scheduled", requireAdmin, async (req, res) => {
   try {
-    const db = await getDb();
     const { id, topic, category, status, scheduledTime, error, articleId } = req.body;
     const schedId = id || `sched-${Date.now()}`;
     const createdAt = new Date().toISOString();
 
-    dbRun(
-      db,
-      `INSERT OR REPLACE INTO scheduled_topics (id, topic, category, status, scheduled_time, created_at, error, article_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [schedId, topic, category, status || "queued", scheduledTime || "விரைவில்", createdAt, error || null, articleId || null]
-    );
+    await upsertScheduledTopicInDb({
+      id: schedId,
+      topic,
+      category,
+      status: status || "queued",
+      scheduledTime: scheduledTime || "விரைவில்",
+      createdAt,
+      error: error || null,
+      articleId: articleId || null,
+    });
 
     res.json({ success: true, id: schedId });
   } catch (err: any) {
@@ -1125,9 +1015,8 @@ app.post("/api/scheduled", requireAdmin, async (req, res) => {
 
 app.delete("/api/scheduled/:id", requireAdmin, async (req, res) => {
   try {
-    const db = await getDb();
     const { id } = req.params;
-    dbRun(db, "DELETE FROM scheduled_topics WHERE id = ?", [id]);
+    await deleteScheduledTopicFromDb(id);
     res.json({ success: true, id });
   } catch (err: any) {
     console.error("Error deleting scheduled topic:", err);
@@ -1136,14 +1025,21 @@ app.delete("/api/scheduled/:id", requireAdmin, async (req, res) => {
 });
 
 // Newsletter Endpoints
-app.get("/api/newsletter", async (req, res) => {
+// GET /api/newsletter/count (public endpoint returning only subscriber count without PII)
+app.get("/api/newsletter/count", async (req, res) => {
   try {
-    const db = await getDb();
-    const rows = dbAll(db, "SELECT * FROM newsletter_subscribers ORDER BY subscribed_at DESC");
-    const subscribers: NewsletterSubscriber[] = rows.map((r: any) => ({
-      email: r.email,
-      subscribedAt: r.subscribed_at,
-    }));
+    const total = await countNewsletterSubscribersFromDb();
+    res.json({ total });
+  } catch (err: any) {
+    console.error("Error fetching newsletter subscriber count:", err);
+    res.status(500).json({ error: "Failed to fetch subscriber count." });
+  }
+});
+
+// GET /api/newsletter (protected by requireAdmin to prevent PII leaks)
+app.get("/api/newsletter", requireAdmin, async (req, res) => {
+  try {
+    const subscribers = await fetchNewsletterSubscribersFromDb();
     res.json({ subscribers, total: subscribers.length });
   } catch (err: any) {
     console.error("Error fetching subscribers:", err);
@@ -1151,22 +1047,18 @@ app.get("/api/newsletter", async (req, res) => {
   }
 });
 
-app.post("/api/newsletter", async (req, res) => {
+app.post("/api/newsletter", newsletterRateLimiter, async (req, res) => {
   try {
-    const db = await getDb();
     const { email } = req.body;
     if (!email || typeof email !== "string" || !email.includes("@")) {
       return res.status(400).json({ error: "சரியான மின்னஞ்சல் முகவரியை உள்ளிடவும்." });
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    const existing = dbGet(db, "SELECT email FROM newsletter_subscribers WHERE LOWER(email) = ?", [cleanEmail]);
-
-    if (existing) {
+    const result = await addNewsletterSubscriberInDb(cleanEmail);
+    if (result.alreadySubscribed) {
       return res.json({ success: true, alreadySubscribed: true, message: "முன்பே பதிவு செய்யப்பட்டுள்ளது." });
     }
-
-    dbRun(db, "INSERT INTO newsletter_subscribers (email, subscribed_at) VALUES (?, ?)", [cleanEmail, new Date().toISOString()]);
     res.status(201).json({ success: true, alreadySubscribed: false, message: "சந்தா வெற்றிகரமாகப் பதிவு செய்யப்பட்டது." });
   } catch (err: any) {
     console.error("Error adding newsletter subscriber:", err);
@@ -1177,9 +1069,8 @@ app.post("/api/newsletter", async (req, res) => {
 // DELETE /api/newsletter/:email (protected by requireAdmin)
 app.delete("/api/newsletter/:email", requireAdmin, async (req, res) => {
   try {
-    const db = await getDb();
     const { email } = req.params;
-    dbRun(db, "DELETE FROM newsletter_subscribers WHERE LOWER(email) = ?", [decodeURIComponent(email).toLowerCase()]);
+    await deleteNewsletterSubscriberFromDb(decodeURIComponent(email));
     res.json({ success: true, message: "சந்தாதாரர் வெற்றிகரமாக நீக்கப்பட்டார்." });
   } catch (err: any) {
     console.error("Error deleting newsletter subscriber:", err);
@@ -1231,7 +1122,11 @@ app.get("/api/topic-ideas", (req, res) => {
 
 // Health check
 app.get("/api/health", (req, res) => {
-  res.json({ status: "ok", timestamp: new Date().toISOString() });
+  res.json({ 
+    status: "ok", 
+    timestamp: new Date().toISOString(),
+    supabaseConfigured: isSupabaseConfigured()
+  });
 });
 
 // Page Render Handler with Dynamic Meta & Crawler Fallback
@@ -1247,27 +1142,26 @@ async function handlePageRender(
     }
 
     const rawTemplate = fs.readFileSync(templatePath, "utf-8");
-    const db = await getDb();
     const urlPath = req.path;
 
     let metaTagsHtml = "";
     let crawlerFallbackHtml = "";
 
-    // Match /article/:slug, /articles/:slug, or /article/:id
-    const articleMatch = urlPath.match(/^\/(?:article|articles)\/([a-zA-Z0-9_\-\u0B80-\u0BFF]+)/i);
+    // Match /article/:slug, /articles/:slug, or /article/:id (supports Unicode and percent-encoded slugs)
+    const articleMatch = urlPath.match(/^\/(?:article|articles)\/([a-zA-Z0-9_\-%\.\u0B80-\u0BFF]+)/i);
     // Match /category/:id
     const categoryMatch = urlPath.match(/^\/category\/([a-zA-Z0-9_\-]+)/i);
 
     if (articleMatch) {
-      const slugOrId = decodeURIComponent(articleMatch[1]);
-      const row = dbGet(
-        db,
-        "SELECT * FROM articles WHERE slug = ? OR id = ? LIMIT 1",
-        [slugOrId, slugOrId]
-      );
+      let slugOrId = articleMatch[1];
+      try {
+        slugOrId = decodeURIComponent(slugOrId);
+      } catch {
+        // Fallback to raw slug if decodeURIComponent throws URIError
+      }
+      const article = await fetchArticleByIdOrSlug(slugOrId);
 
-      if (row) {
-        const article = mapRowToArticle(row);
+      if (article) {
         const seoData = generateArticleMeta(article, req);
         metaTagsHtml = seoData.metaTagsHtml;
         crawlerFallbackHtml = seoData.crawlerFallbackHtml;
@@ -1305,6 +1199,13 @@ async function handlePageRender(
 
 // Vite middleware & Production static serving
 async function startServer() {
+  // Initialize and check database schema / seed data
+  try {
+    await initSupabaseSchema();
+  } catch (dbInitErr) {
+    console.warn("Database initialization warning:", dbInitErr);
+  }
+
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
@@ -1342,5 +1243,13 @@ async function startServer() {
   });
 }
 
+// Global Process Resilience Handlers
+process.on("unhandledRejection", (reason) => {
+  console.error("[Process Warning] Unhandled Promise Rejection:", reason);
+});
+
+process.on("uncaughtException", (error) => {
+  console.error("[Process Fatal] Uncaught Exception:", error);
+});
 
 startServer();

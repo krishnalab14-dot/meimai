@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { BookOpen, Send, ArrowUp, Mail, CheckCircle2, RefreshCw, Users, AlertCircle } from 'lucide-react';
 import { CategoryId } from '../types';
 import { CATEGORY_LIST } from '../data/categories';
-import { fetchNewsletterSubscribersApi, subscribeNewsletterApi } from '../lib/api';
+import { fetchNewsletterCountApi, subscribeNewsletterApi } from '../lib/api';
 import { useArticleStore } from '../store/useArticleStore';
 
 interface FooterProps {
@@ -45,8 +45,8 @@ export const Footer: React.FC<FooterProps> = ({
   const { setCurrentCategory, setSelectedArticle, setShowAdminPanel } = useArticleStore();
 
   useEffect(() => {
-    fetchNewsletterSubscribersApi()
-      .then(res => setSubscriberCount(res.total || res.subscribers?.length || 0))
+    fetchNewsletterCountApi()
+      .then(res => setSubscriberCount(res.total || 0))
       .catch(err => console.error('Failed to load subscriber count:', err));
   }, []);
 

@@ -112,11 +112,16 @@ export const useArticleStore = create<ArticleState>((set, get) => ({
   handleRouteFromUrl: async (pathOverride?: string) => {
     if (typeof window === 'undefined') return;
     const path = pathOverride || window.location.pathname;
-    const articleMatch = path.match(/^\/(?:article|articles)\/([a-zA-Z0-9_\-\u0B80-\u0BFF]+)/i);
+    const articleMatch = path.match(/^\/(?:article|articles)\/([a-zA-Z0-9_\-%\.\u0B80-\u0BFF]+)/i);
     const categoryMatch = path.match(/^\/category\/([a-zA-Z0-9_\-]+)/i);
 
     if (articleMatch) {
-      const slugOrId = decodeURIComponent(articleMatch[1]);
+      let slugOrId = articleMatch[1];
+      try {
+        slugOrId = decodeURIComponent(slugOrId);
+      } catch {
+        // Fallback to raw match if URI decoding fails
+      }
       await get().loadArticleByIdOrSlug(slugOrId);
       set({ showAdminPanel: false });
     } else if (categoryMatch) {

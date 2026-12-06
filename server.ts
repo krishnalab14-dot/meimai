@@ -5,8 +5,12 @@ import crypto from "crypto";
 import session from "express-session";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
-import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
+import {
+  handleGenerateArticle,
+  handleGenerateArticleStream,
+  pickRandomImage,
+} from "./server/api/generate";
 import {
   fetchArticlesFromDb,
   fetchArticleByIdOrSlug,
@@ -200,17 +204,22 @@ function verifyAdminToken(token: string): boolean {
   }
 }
 
-// Middleware to protect admin-only routes (supports both session cookies and Bearer/Header tokens)
-function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
+// Helper to check if the current request belongs to an authenticated admin
+function isAdminRequest(req: express.Request): boolean {
   if ((req.session as any)?.isAdmin) {
-    return next();
+    return true;
   }
 
   const authHeader = req.headers.authorization;
   const bearerToken = authHeader && authHeader.startsWith("Bearer ") ? authHeader.substring(7) : null;
   const customHeaderToken = (req.headers["x-admin-token"] as string) || bearerToken;
 
-  if (customHeaderToken && verifyAdminToken(customHeaderToken)) {
+  return !!(customHeaderToken && verifyAdminToken(customHeaderToken));
+}
+
+// Middleware to protect admin-only routes (supports both session cookies and Bearer/Header tokens)
+function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
+  if (isAdminRequest(req)) {
     return next();
   }
 
@@ -322,411 +331,10 @@ app.put("/api/admin/settings", requireAdmin, async (req, res) => {
   }
 });
 
-// Lazy Gemini client getter
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error("GEMINI_API_KEY is not configured. Please add it to your environment secrets.");
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
-      },
-    },
-  });
-}
-
-// Map categories to curated thematic high-resolution images
-const CATEGORY_IMAGE_SETS: Record<string, string[]> = {
-  "unsolved-mysteries": [
-    "https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1509198397868-475647b2a1e5?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=1200&q=80"
-  ],
-  "hidden-history": [
-    "https://images.unsplash.com/photo-1599839575945-a9e5af0c3fa5?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1590059390047-9488316130b9?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1564507592333-c60657eea523?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1200&q=80"
-  ],
-  "space-science": [
-    "https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1506703719100-a0f3a48c0f86?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1446776811953-b23d57bd21aa?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1614728894747-a83421e2b9c9?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1462331940025-496dfbfc7564?auto=format&fit=crop&w=1200&q=80"
-  ],
-  "amazing-facts": [
-    "https://images.unsplash.com/photo-1530497610245-94d3c16cda28?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1544551763-46a013bb70d5?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1518837695005-2083093ee35b?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1200&q=80",
-    "https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&w=1200&q=80"
-  ]
-};
-
-function pickRandomImage(category: string): string {
-  const list = CATEGORY_IMAGE_SETS[category] || CATEGORY_IMAGE_SETS["hidden-history"];
-  const randomIndex = Math.floor(Math.random() * list.length);
-  return list[randomIndex];
-}
-
-// System instruction exactly as requested
-const TAMIL_SYSTEM_INSTRUCTION = `நீ ஒரு தமிழ் வரலாறு மற்றும் அறிவியல் தளத்திற்கான தொழில்முறை content writer. உண்மையான வரலாற்று தரவு, தேதிகள், நபர்கள் மட்டுமே பயன்படுத்து. உறுதியாக தெரியாத தகவல்களை 'சில ஆய்வாளர்களின் கருத்துப்படி' என குறிப்பிடு. கட்டுரையை தெளிவான H2 தலைப்புகளுடன் பிரி. தொழில்முறையான, எளிதில் புரியும் தமிழ் நடையில் எழுது. குறைவாக அறியப்பட்ட உண்மைகளுக்கு முன்னுரிமை கொடு. இறுதியில் 'முடிவுரை' பகுதி கட்டாயம் இருக்க வேண்டும். 800-1200 வார்த்தைகள். Markdown format, H2 (##) headings மட்டும்.`;
-
-/**
- * Robust JSON Parser for Gemini AI responses with markdown code-fence cleanup
- */
-function parseGeminiJsonResponse(rawText: string | undefined): any {
-  if (!rawText || typeof rawText !== "string" || !rawText.trim()) {
-    throw new Error("AI சேவையகத்திலிருந்து வெற்று உள்ளடக்கம் பெறப்பட்டது (Empty response from AI).");
-  }
-
-  let cleaned = rawText.trim();
-
-  // Strip markdown code fences (```json ... ``` or ``` ...)
-  cleaned = cleaned.replace(/^```(?:json)?\s*\n?/i, "").replace(/\n?```\s*$/i, "").trim();
-
-  // Locate the outermost JSON object if surrounded by extra text
-  const firstBrace = cleaned.indexOf("{");
-  const lastBrace = cleaned.lastIndexOf("}");
-  if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
-    cleaned = cleaned.substring(firstBrace, lastBrace + 1);
-  }
-
-  try {
-    return JSON.parse(cleaned);
-  } catch (err: any) {
-    console.error("Standard JSON parse failed. Attempting cleanup on raw string preview:", cleaned.substring(0, 200));
-    try {
-      // Sanitize unescaped control characters
-      const sanitized = cleaned.replace(/[\u0000-\u001F]+/g, (match) => 
-        match === "\n" || match === "\r" || match === "\t" ? match : ""
-      );
-      return JSON.parse(sanitized);
-    } catch (secondErr: any) {
-      throw new Error(`AI வழங்கிய JSON உள்ளடக்கத்தை பகுப்பாய்வு செய்ய இயலவில்லை (Malformed JSON): ${err.message}`);
-    }
-  }
-}
-
-/**
- * Generic exponential backoff retry executor for transient API & rate-limit errors
- */
-async function executeWithRetry<T>(
-  operation: () => Promise<T>,
-  options: {
-    maxRetries?: number;
-    initialDelayMs?: number;
-    backoffFactor?: number;
-    maxDelayMs?: number;
-  } = {}
-): Promise<T> {
-  const {
-    maxRetries = 3,
-    initialDelayMs = 1200,
-    backoffFactor = 2,
-    maxDelayMs = 8000,
-  } = options;
-
-  let attempt = 0;
-  let currentDelay = initialDelayMs;
-
-  while (true) {
-    try {
-      return await operation();
-    } catch (error: any) {
-      attempt++;
-      const errorMessage = String(error?.message || "");
-      const statusCode = error?.status || error?.statusCode;
-      
-      const isRateLimit = statusCode === 429 || 
-        errorMessage.includes("429") || 
-        errorMessage.includes("quota") || 
-        errorMessage.includes("RESOURCE_EXHAUSTED") ||
-        errorMessage.includes("Too Many Requests");
-
-      const isTransient = isRateLimit || 
-        statusCode === 503 || 
-        statusCode === 500 || 
-        error?.code === "ECONNRESET" || 
-        error?.code === "ETIMEDOUT";
-
-      if (attempt > maxRetries || !isTransient) {
-        throw error;
-      }
-
-      console.warn(
-        `[Gemini AI Retry] Attempt ${attempt}/${maxRetries} encountered transient error (${errorMessage}). Retrying in ${currentDelay}ms...`
-      );
-
-      await new Promise((resolve) => setTimeout(resolve, currentDelay));
-      currentDelay = Math.min(currentDelay * backoffFactor, maxDelayMs);
-    }
-  }
-}
-
-// API route to generate an article (protected by requireAdmin and generateArticleRateLimiter)
-app.post("/api/generate-article", requireAdmin, generateArticleRateLimiter, async (req, res) => {
-  try {
-    const { topic, category, customInstructions } = req.body;
-
-    if (!topic || typeof topic !== "string" || !topic.trim()) {
-      return res.status(400).json({ error: "தலைப்பு (Topic) அவசியமானது." });
-    }
-    if (!category || typeof category !== "string" || !category.trim()) {
-      return res.status(400).json({ error: "பிரிவு (Category) அவசியமானது." });
-    }
-
-    const categoryNames: Record<string, string> = {
-      "unsolved-mysteries": "தீர்க்கப்படாத மர்மங்கள்",
-      "hidden-history": "மறைக்கப்பட்ட வரலாறு",
-      "space-science": "விண்வெளி & அறிவியல்",
-      "amazing-facts": "ஆச்சரியமூட்டும் உண்மைகள்"
-    };
-
-    const catName = categoryNames[category] || "பொது அறிவியல் மற்றும் வரலாறு";
-
-    const prompt = `தலைப்பு: "${topic.trim()}"
-பிரிவு: ${catName}
-${customInstructions ? `கூடுதல் வழிகாட்டுதல்: ${customInstructions}` : ""}
-
-கீழ்கண்ட அமைப்பில் ஒரு முழுமையான, ஆழமான, சுவாரஸ்யமான தமிழ் கட்டுரையை JSON வடிவில் உருவாக்கு:
-1. title: கவர்ச்சிகரமான, தொழில்முறை தமிழ் தலைப்பு
-2. excerpt: வாசகரை ஈர்க்கும் 2-3 வரிகள் கொண்ட தமிழ் அறிமுகச் சுருக்கம்
-3. content_markdown: 
-   - கவர்ச்சிகரமான தொடக்க பத்தி (2-3 வரிகள்)
-   - தலைப்பை பல கோணங்களில் ஆராயும் 4 முதல் 6 தெளிவான H2 (##) பிரிவுகள்
-   - வரலாற்று அல்லது அறிவியல் தாக்கத்தை விளக்கும் "## முடிவுரை" பகுதி (கட்டாயம்)
-   - 800 முதல் 1200 வார்த்தைகள்
-4. tags: இந்த கட்டுரைக்கான 5 மிகச்சரியான தமிழ் SEO குறிச்சொற்கள் (Tags)
-5. reading_time: படிக்கும் நேரம் (நிமிடங்களில், உதாரணம்: 5)
-6. suggestedImageKeyword: Unsplash தேடலுக்கு உதவும் ஆங்கில சொல் (உதாரணம்: ancient temple, deep space, ocean abyss, pyramid)`;
-
-    const ai = getGeminiClient();
-
-    // Execute generation with exponential backoff retry and official stable gemini-3.6-flash model
-    const response = await executeWithRetry(async () => {
-      return await ai.models.generateContent({
-        model: "gemini-3.6-flash",
-        contents: prompt,
-        config: {
-          systemInstruction: TAMIL_SYSTEM_INSTRUCTION,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING, description: "Engaging Tamil title" },
-              excerpt: { type: Type.STRING, description: "2-3 line Tamil excerpt" },
-              content_markdown: { type: Type.STRING, description: "Full article markdown with H2 sections and முடிவுரை" },
-              tags: { 
-                type: Type.ARRAY, 
-                items: { type: Type.STRING },
-                description: "5 Tamil SEO tags"
-              },
-              reading_time: { type: Type.INTEGER, description: "Reading time in minutes" },
-              suggestedImageKeyword: { type: Type.STRING, description: "English keyword for thumbnail" }
-            },
-            required: ["title", "excerpt", "content_markdown", "tags", "reading_time"]
-          }
-        }
-      });
-    });
-
-    const responseText = response.text;
-    const data = parseGeminiJsonResponse(responseText);
-
-    // Validate required fields
-    if (!data.title || !data.content_markdown) {
-      throw new Error("AI வழங்கிய பதிலில் கட்டுரைக்கான தலைப்பு அல்லது உள்ளடக்கம் விடுபட்டுள்ளது.");
-    }
-
-    // Assign a thematic thumbnail
-    const thumbnail = pickRandomImage(category);
-
-    return res.json({
-      title: data.title,
-      excerpt: data.excerpt || `${data.title} குறித்த விரிவான ஆய்வுக்கட்டுரை.`,
-      content_markdown: data.content_markdown,
-      tags: Array.isArray(data.tags) && data.tags.length > 0 
-        ? data.tags 
-        : ["வரலாறு", "அறிவியல்", "மர்மம்", "தமிழ்", "உண்மைகள்"],
-      reading_time: Number(data.reading_time) || 5,
-      suggestedThumbnail: thumbnail,
-      suggestedImageKeyword: data.suggestedImageKeyword || "history"
-    });
-  } catch (error: any) {
-    console.error("Article generation error:", error);
-    
-    let userFriendlyError = "கட்டுரை உருவாக்கத்தில் பிழை ஏற்பட்டது. தயவுசெய்து மீண்டும் முயற்சிக்கவும்.";
-    const errMsg = String(error?.message || "");
-    const status = error?.status || error?.statusCode;
-
-    if (status === 429 || errMsg.includes("429") || errMsg.includes("quota") || errMsg.includes("RESOURCE_EXHAUSTED")) {
-      userFriendlyError = "Gemini AI API பயன்பாட்டு வரம்பு தற்காலிகமாக நிறைவடைந்துள்ளது (Rate limit/Quota exceeded). தயவுசெய்து 1-2 நிமிடங்கள் கழித்து மீண்டும் முயற்சிக்கவும்.";
-    } else if (status === 401 || status === 403 || errMsg.includes("API_KEY_INVALID") || errMsg.includes("API key not valid")) {
-      userFriendlyError = "Gemini API Key தவறானது அல்லது செல்லுபடியாகவில்லை. Settings > Secrets பக்கத்தில் சரியான GEMINI_API_KEY உள்ளதா என சரிபார்க்கவும்.";
-    } else if (errMsg.includes("JSON") || errMsg.includes("பகுப்பாய்வு")) {
-      userFriendlyError = `AI வழங்கிய உள்ளடக்கத்தை செயலாக்குவதில் பிழை ஏற்பட்டது: ${errMsg}`;
-    } else if (errMsg) {
-      userFriendlyError = errMsg;
-    }
-
-    return res.status(500).json({ 
-      error: userFriendlyError 
-    });
-  }
-});
-
-// Streaming API route to generate an article with Server-Sent Events (SSE) (protected by requireAdmin)
-app.post("/api/generate-article-stream", requireAdmin, generateArticleRateLimiter, async (req, res) => {
-  // Set SSE Headers
-  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-  res.setHeader("Cache-Control", "no-cache, no-transform");
-  res.setHeader("Connection", "keep-alive");
-  res.setHeader("X-Accel-Buffering", "no");
-  if (typeof res.flushHeaders === "function") {
-    res.flushHeaders();
-  }
-
-  const sendEvent = (payload: object) => {
-    res.write(`data: ${JSON.stringify(payload)}\n\n`);
-  };
-
-  try {
-    const { topic, category, customInstructions } = req.body;
-
-    if (!topic || typeof topic !== "string" || !topic.trim()) {
-      sendEvent({ type: "error", error: "தலைப்பு (Topic) அவசியமானது." });
-      return res.end();
-    }
-    if (!category || typeof category !== "string" || !category.trim()) {
-      sendEvent({ type: "error", error: "பிரிவு (Category) அவசியமானது." });
-      return res.end();
-    }
-
-    const categoryNames: Record<string, string> = {
-      "unsolved-mysteries": "தீர்க்கப்படாத மர்மங்கள்",
-      "hidden-history": "மறைக்கப்பட்ட வரலாறு",
-      "space-science": "விண்வெளி & அறிவியல்",
-      "amazing-facts": "ஆச்சரியமூட்டும் உண்மைகள்"
-    };
-
-    const catName = categoryNames[category] || "பொது அறிவியல் மற்றும் வரலாறு";
-
-    const prompt = `தலைப்பு: "${topic.trim()}"
-பிரிவு: ${catName}
-${customInstructions ? `கூடுதல் வழிகாட்டுதல்: ${customInstructions}` : ""}
-
-கீழ்கண்ட அமைப்பில் ஒரு முழுமையான, ஆழமான, சுவாரஸ்யமான தமிழ் கட்டுரையை JSON வடிவில் உருவாக்கு:
-1. title: கவர்ச்சிகரமான, தொழில்முறை தமிழ் தலைப்பு
-2. excerpt: வாசகரை ஈர்க்கும் 2-3 வரிகள் கொண்ட தமிழ் அறிமுகச் சுருக்கம்
-3. content_markdown: 
-   - கவர்ச்சிகரமான தொடக்க பத்தி (2-3 வரிகள்)
-   - தலைப்பை பல கோணங்களில் ஆராயும் 4 முதல் 6 தெளிவான H2 (##) பிரிவுகள்
-   - வரலாற்று அல்லது அறிவியல் தாக்கத்தை விளக்கும் "## முடிவுரை" பகுதி (கட்டாயம்)
-   - 800 முதல் 1200 வார்த்தைகள்
-4. tags: இந்த கட்டுரைக்கான 5 மிகச்சரியான தமிழ் SEO குறிச்சொற்கள் (Tags)
-5. reading_time: படிக்கும் நேரம் (நிமிடங்களில், உதாரணம்: 5)
-6. suggestedImageKeyword: Unsplash தேடலுக்கு உதவும் ஆங்கில சொல் (உதாரணம்: ancient temple, deep space, ocean abyss, pyramid)`;
-
-    const ai = getGeminiClient();
-
-    // Initial stream start notification
-    sendEvent({ type: "start", message: "Gemini AI கட்டுரை உருவாக்கம் தொடங்குகிறது..." });
-
-    const responseStream = await ai.models.generateContentStream({
-      model: "gemini-3.6-flash",
-      contents: prompt,
-      config: {
-        systemInstruction: TAMIL_SYSTEM_INSTRUCTION,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            title: { type: Type.STRING, description: "Engaging Tamil title" },
-            excerpt: { type: Type.STRING, description: "2-3 line Tamil excerpt" },
-            content_markdown: { type: Type.STRING, description: "Full article markdown with H2 sections and முடிவுரை" },
-            tags: { 
-              type: Type.ARRAY, 
-              items: { type: Type.STRING },
-              description: "5 Tamil SEO tags"
-            },
-            reading_time: { type: Type.INTEGER, description: "Reading time in minutes" },
-            suggestedImageKeyword: { type: Type.STRING, description: "English keyword for thumbnail" }
-          },
-          required: ["title", "excerpt", "content_markdown", "tags", "reading_time"]
-        }
-      }
-    });
-
-    let fullAccumulatedText = "";
-
-    for await (const chunk of responseStream) {
-      const chunkText = chunk.text;
-      if (chunkText) {
-        fullAccumulatedText += chunkText;
-        sendEvent({
-          type: "chunk",
-          text: chunkText,
-          accumulatedLength: fullAccumulatedText.length
-        });
-      }
-    }
-
-    // Parse final JSON from accumulated text
-    const data = parseGeminiJsonResponse(fullAccumulatedText);
-
-    if (!data.title || !data.content_markdown) {
-      throw new Error("AI வழங்கிய பதிலில் கட்டுரைக்கான தலைப்பு அல்லது உள்ளடக்கம் விடுபட்டுள்ளது.");
-    }
-
-    const thumbnail = pickRandomImage(category);
-
-    // Send complete event with formatted article data
-    sendEvent({
-      type: "complete",
-      data: {
-        title: data.title,
-        excerpt: data.excerpt || `${data.title} குறித்த விரிவான ஆய்வுக்கட்டுரை.`,
-        content_markdown: data.content_markdown,
-        tags: Array.isArray(data.tags) && data.tags.length > 0
-          ? data.tags
-          : ["வரலாறு", "அறிவியல்", "மர்மம்", "தமிழ்", "உண்மைகள்"],
-        reading_time: Number(data.reading_time) || 5,
-        suggestedThumbnail: thumbnail,
-        suggestedImageKeyword: data.suggestedImageKeyword || "history"
-      }
-    });
-
-    return res.end();
-  } catch (error: any) {
-    console.error("Streaming article generation error:", error);
-
-    let userFriendlyError = "கட்டுரை உருவாக்கத்தில் பிழை ஏற்பட்டது. தயவுசெய்து மீண்டும் முயற்சிக்கவும்.";
-    const errMsg = String(error?.message || "");
-    const status = error?.status || error?.statusCode;
-
-    if (status === 429 || errMsg.includes("429") || errMsg.includes("quota") || errMsg.includes("RESOURCE_EXHAUSTED")) {
-      userFriendlyError = "Gemini AI API பயன்பாட்டு வரம்பு தற்காலிகமாக நிறைவடைந்துள்ளது (Rate limit/Quota exceeded). தயவுசெய்து 1-2 நிமிடங்கள் கழித்து மீண்டும் முயற்சிக்கவும்.";
-    } else if (status === 401 || status === 403 || errMsg.includes("API_KEY_INVALID") || errMsg.includes("API key not valid")) {
-      userFriendlyError = "Gemini API Key தவறானது அல்லது செல்லுபடியாகவில்லை. Settings > Secrets பக்கத்தில் சரியான GEMINI_API_KEY உள்ளதா என சரிபார்க்கவும்.";
-    } else if (errMsg.includes("JSON") || errMsg.includes("பகுப்பாய்வு")) {
-      userFriendlyError = `AI வழங்கிய உள்ளடக்கத்தை செயலாக்குவதில் பிழை ஏற்பட்டது: ${errMsg}`;
-    } else if (errMsg) {
-      userFriendlyError = errMsg;
-    }
-
-    sendEvent({ type: "error", error: userFriendlyError });
-    return res.end();
-  }
-});
+// AI Article Generation Endpoints (implemented in server/api/generate.ts)
+app.post("/api/generate-article", requireAdmin, generateArticleRateLimiter, handleGenerateArticle);
+app.post("/api/generate", requireAdmin, generateArticleRateLimiter, handleGenerateArticle);
+app.post("/api/generate-article-stream", requireAdmin, generateArticleRateLimiter, handleGenerateArticleStream);
 
 // REST Endpoints for Articles (Supabase / Memory Database)
 
@@ -736,10 +344,16 @@ app.get("/api/articles", async (req, res) => {
     const category = req.query.category as string | undefined;
     const search = req.query.search as string | undefined;
     const featured = req.query.featured as string | undefined;
-    const statusParam = req.query.status as string | undefined;
+    const requestedStatus = req.query.status as string | undefined;
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
     const limitParam = req.query.limit !== undefined ? parseInt(req.query.limit as string) : 100;
     const limit = limitParam > 0 ? limitParam : 1000;
+
+    // Only authenticated admins may query drafts or all statuses; public callers receive published articles only
+    const statusParam =
+      (requestedStatus === "all" || requestedStatus === "draft") && isAdminRequest(req)
+        ? requestedStatus
+        : "published";
 
     const result = await fetchArticlesFromDb({
       category,
@@ -763,7 +377,7 @@ app.get("/api/articles/:id", async (req, res) => {
     const { id } = req.params;
     const article = await fetchArticleByIdOrSlug(id);
 
-    if (!article) {
+    if (!article || (article.status === "draft" && !isAdminRequest(req))) {
       return res.status(404).json({ error: "கட்டுரை கிடைக்கவில்லை (Article not found)." });
     }
 

@@ -43,7 +43,7 @@ interface AIStudioTabProps {
 }
 
 export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) => {
-  const { addArticle, fetchArticles, setSelectedArticle, setShowAdminPanel } = useArticleStore();
+  const { addArticle, fetchArticles, fetchAdminArticles } = useArticleStore();
 
   // Generation Form State
   const [category, setCategory] = useState<CategoryId>('hidden-history');
@@ -65,7 +65,7 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
   const [hasGeneratedContent, setHasGeneratedContent] = useState(false);
   const [activePreviewMode, setActivePreviewMode] = useState<'editor' | 'preview' | 'split'>('split');
   const [isSaving, setIsSaving] = useState(false);
-  const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
 
   // Scheduling State
   const [scheduledTopics, setScheduledTopics] = useState<ScheduledTopic[]>([]);
@@ -130,11 +130,13 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
     setGenerationError(null);
     setStreamStatus('ஆய்வுத் தலைப்பை பகுப்பாய்வு செய்கிறது...');
     setStreamCharCount(0);
+    setGeneratedTitle('');
+    setGeneratedExcerpt('');
     setGeneratedMarkdown('');
+    setGeneratedTags([]);
+    setGeneratedThumbnail('');
     setHasGeneratedContent(false);
-    setSaveSuccess(false);
-
-    let accumulatedMarkdown = '';
+    setSaveSuccess(null);
 
     try {
       await generateArticleStreamApi(
@@ -144,17 +146,18 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
           customInstructions: customInstructions.trim() || undefined,
         },
         {
-          onChunk: (chunk) => {
-            accumulatedMarkdown += chunk;
-            setGeneratedMarkdown(accumulatedMarkdown);
-            setStreamCharCount(accumulatedMarkdown.length);
-            setStreamStatus(`ஆய்வுக் கட்டுரை எழுதப்படுகிறது (${accumulatedMarkdown.length} எழுத்துக்கள்)...`);
+          onStart: (msg) => {
+            if (msg) setStreamStatus(msg);
+          },
+          onChunk: (_chunk, accumulatedLength) => {
+            setStreamCharCount(accumulatedLength);
+            setStreamStatus(`ஆய்வுக் கட்டுரை எழுதப்படுகிறது (${accumulatedLength} எழுத்துக்கள்)...`);
           },
           onComplete: (finalArticle) => {
             setGeneratedTitle(finalArticle.title);
             setGeneratedExcerpt(finalArticle.excerpt);
-            setGeneratedMarkdown(finalArticle.content_markdown);
-            setGeneratedTags(finalArticle.tags);
+            setGeneratedMarkdown(finalArticle.content_markdown || finalArticle.content || '');
+            setGeneratedTags(Array.isArray(finalArticle.tags) ? finalArticle.tags : []);
             setGeneratedThumbnail(finalArticle.suggestedThumbnail || '');
             setReadingTime(finalArticle.reading_time || 5);
             setHasGeneratedContent(true);
@@ -188,22 +191,25 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
 
   // Publish / Save Article
   const handlePublish = async (asDraft = false) => {
-    if (!generatedTitle || !generatedMarkdown) return;
+    if (!generatedTitle.trim() || !generatedMarkdown.trim()) {
+      setGenerationError('கட்டுரையின் தலைப்பு மற்றும் உள்ளடக்கம் கட்டாயம் தேவை.');
+      return;
+    }
     setIsSaving(true);
     setGenerationError(null);
 
     const categoryInfo = CATEGORIES[category];
     const newArticlePayload: Partial<Article> = {
-      title: generatedTitle,
+      title: generatedTitle.trim(),
       category,
       categoryName: categoryInfo?.name || category,
-      excerpt: generatedExcerpt,
+      excerpt: generatedExcerpt.trim(),
       content_markdown: generatedMarkdown,
-      tags: generatedTags,
+      tags: generatedTags.length > 0 ? generatedTags : ['தமிழ்', 'ஆராய்ச்சி'],
       thumbnail: generatedThumbnail,
       published_date: new Date().toISOString().split('T')[0],
       reading_time: readingTime,
-      views: 1,
+      views: asDraft ? 0 : 1,
       likes: 0,
       featured: false,
       status: asDraft ? 'draft' : 'published',
@@ -217,8 +223,12 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
     try {
       const created = await createArticleApi(newArticlePayload);
       addArticle(created);
-      await fetchArticles(true);
-      setSaveSuccess(true);
+      await Promise.all([fetchAdminArticles(false), fetchArticles(false)]);
+      setSaveSuccess(
+        asDraft
+          ? 'கட்டுரை வரைவாக (Draft) சேமிக்கப்பட்டது! கட்டுரை மேலாளரில் பரிசீலிக்கலாம்.'
+          : 'கட்டுரை வெற்றிகரமாக வெளியிடப்பட்டு தளத்தில் சேர்க்கப்பட்டது!'
+      );
       setIsSaving(false);
 
       if (onArticleCreated) {
@@ -305,7 +315,7 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
       await loadScheduledTopics();
     }
 
-    await fetchArticles(true);
+    await Promise.all([fetchAdminArticles(false), fetchArticles(false)]);
     setIsBatchRunning(false);
     setBatchProgressMsg('');
   };
@@ -319,7 +329,7 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
           <span>AI ஆய்வுக் கட்டுரை ஸ்டுடியோ (AI Studio)</span>
         </h2>
         <p className="text-xs text-stone-500 mt-0.5">
-          Gemini 2.5 Flash மூலம் வரலாற்று மற்றும் அறிவியல் ஆய்வுக் கட்டுரைகளை நொடிகளில் உருவாக்கி செப்பனிடுங்கள்.
+          Gemini AI மூலம் வரலாற்று மற்றும் அறிவியல் ஆய்வுக் கட்டுரைகளை நொடிகளில் உருவாக்கி வரைவாகவோ நேரடியாகவோ வெளியிடுங்கள்.
         </p>
       </div>
 
@@ -574,13 +584,27 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
               <div className="my-3 p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 rounded-xl text-xs flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>கட்டுரை வெற்றிகரமாக வெளியிடப்பட்டு தளத்தில் சேர்க்கப்பட்டது!</span>
+                  <span>{saveSuccess}</span>
                 </div>
               </div>
             )}
 
             {/* Main Content Area */}
-            {!generatedMarkdown && !isStreaming ? (
+            {isStreaming ? (
+              <div className="flex-1 flex flex-col items-center justify-center text-center p-8 space-y-4">
+                <div className="p-4 bg-amber-50 dark:bg-amber-950/40 rounded-2xl text-amber-600 dark:text-amber-400">
+                  <RefreshCw className="w-8 h-8 animate-spin" />
+                </div>
+                <div className="space-y-1">
+                  <h4 className="text-sm font-bold text-stone-800 dark:text-stone-200">
+                    {streamStatus || 'Gemini AI கட்டுரை உருவாக்குகிறது...'}
+                  </h4>
+                  <p className="text-xs text-stone-500 max-w-sm">
+                    தலைப்பு, சுருக்கம், H2 பிரிவுகள், குறிச்சொற்கள் மற்றும் படிக்கும் நேரம் உள்ளிட்ட முழுமையான JSON உள்ளடக்கம் தயாராகிறது.
+                  </p>
+                </div>
+              </div>
+            ) : !generatedMarkdown ? (
               <div className="flex-1 flex flex-col items-center justify-center text-center p-8 text-stone-400">
                 <div className="p-4 bg-stone-50 dark:bg-stone-800 rounded-2xl mb-3 text-stone-300 dark:text-stone-600">
                   <Sparkles className="w-10 h-10" />
@@ -614,6 +638,36 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
                       onChange={(e) => setGeneratedExcerpt(e.target.value)}
                       className="w-full px-3 py-2 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl text-xs text-stone-900 dark:text-stone-100"
                     />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="text-[11px] font-bold text-stone-500 block mb-1">குறிச்சொற்கள் (Tags)</label>
+                      <input
+                        type="text"
+                        value={generatedTags.join(', ')}
+                        onChange={(e) =>
+                          setGeneratedTags(
+                            e.target.value
+                              .split(',')
+                              .map((t) => t.trim())
+                              .filter(Boolean)
+                          )
+                        }
+                        placeholder="வரலாறு, அறிவியல், மர்மம்..."
+                        className="w-full px-3 py-2 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl text-xs text-stone-900 dark:text-stone-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold text-stone-500 block mb-1">படிக்கும் நேரம் (நிமிடம்)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={60}
+                        value={readingTime}
+                        onChange={(e) => setReadingTime(Number(e.target.value) || 5)}
+                        className="w-full px-3 py-2 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl text-xs text-stone-900 dark:text-stone-100"
+                      />
+                    </div>
                   </div>
                 </div>
 

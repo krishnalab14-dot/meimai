@@ -40,7 +40,26 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
   onClearInitialEditingArticle,
   onOpenAIStudio,
 }) => {
-  const { articles, fetchArticles, setSelectedArticle, setShowAdminPanel } = useArticleStore();
+  const {
+    articles,
+    adminArticles,
+    isAdminArticlesLoading,
+    fetchArticles,
+    fetchAdminArticles,
+    setSelectedArticle,
+    setShowAdminPanel,
+  } = useArticleStore();
+
+  // Load full admin article list (including drafts) when Article Manager mounts
+  useEffect(() => {
+    fetchAdminArticles(adminArticles.length === 0);
+  }, []);
+
+  const allAdminArticles = adminArticles.length > 0 || !isAdminArticlesLoading ? adminArticles : articles;
+  const draftCount = useMemo(
+    () => allAdminArticles.filter((a) => a.status === 'draft').length,
+    [allAdminArticles]
+  );
 
   // Search & Filter State
   const [search, setSearch] = useState('');
@@ -170,7 +189,7 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
       } else if (editingArticleId) {
         await updateArticleApi(editingArticleId, payload);
       }
-      await fetchArticles(true);
+      await Promise.all([fetchAdminArticles(false), fetchArticles(false)]);
       setSaveSuccess(true);
       setTimeout(() => {
         setIsEditorOpen(false);
@@ -188,7 +207,7 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
     const newStatus = article.status === 'draft' ? 'published' : 'draft';
     try {
       await updateArticleApi(article.id, { status: newStatus });
-      await fetchArticles(true);
+      await Promise.all([fetchAdminArticles(false), fetchArticles(false)]);
     } catch (err) {
       console.error('Failed to toggle status:', err);
     }
@@ -198,7 +217,7 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
   const handleToggleFeatured = async (article: Article) => {
     try {
       await updateArticleApi(article.id, { featured: !article.featured });
-      await fetchArticles(true);
+      await Promise.all([fetchAdminArticles(false), fetchArticles(false)]);
     } catch (err) {
       console.error('Failed to toggle featured:', err);
     }
@@ -210,7 +229,7 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
     setIsDeleting(true);
     try {
       await deleteArticleApi(deletingArticle.id);
-      await fetchArticles(true);
+      await Promise.all([fetchAdminArticles(false), fetchArticles(false)]);
       setDeletingArticle(null);
     } catch (err) {
       console.error('Failed to delete article:', err);
@@ -221,7 +240,7 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
 
   // Filter Articles
   const filteredList = useMemo(() => {
-    return articles.filter(a => {
+    return allAdminArticles.filter(a => {
       // Category filter
       if (selectedCategory !== 'all' && a.category !== selectedCategory) {
         return false;
@@ -240,7 +259,7 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
       }
       return true;
     });
-  }, [articles, selectedCategory, statusFilter, search]);
+  }, [allAdminArticles, selectedCategory, statusFilter, search]);
 
   const totalPages = Math.ceil(filteredList.length / itemsPerPage) || 1;
   const paginatedArticles = useMemo(() => {
@@ -257,7 +276,7 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
             கட்டுரை மேலாளர் (Article Manager)
           </h2>
           <p className="text-xs text-stone-500 mt-0.5">
-            மொத்தம் {articles.length} கட்டுரைகள் உள்ளன. திருத்தங்கள், வரைவுகள் மற்றும் முக்கிய கட்டுரைகளை நிர்வகிக்கவும்.
+            மொத்தம் {allAdminArticles.length} கட்டுரைகள் உள்ளன ({draftCount} வரைவுகள்). திருத்தங்கள், வரைவுகள் மற்றும் முக்கிய கட்டுரைகளை நிர்வகிக்கவும்.
           </p>
         </div>
 
@@ -333,7 +352,7 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
               onClick={() => { setStatusFilter('draft'); setCurrentPage(1); }}
               className={`px-3 py-1 rounded-lg transition ${statusFilter === 'draft' ? 'bg-white dark:bg-stone-900 shadow-sm text-amber-600 font-bold' : 'text-stone-500'}`}
             >
-              வரைவுகள்
+              வரைவுகள் {draftCount > 0 ? `(${draftCount})` : ''}
             </button>
             <button
               onClick={() => { setStatusFilter('featured'); setCurrentPage(1); }}

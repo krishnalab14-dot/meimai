@@ -21,16 +21,35 @@ export interface GenerateArticleParams {
   topic: string;
   category: CategoryId;
   customInstructions?: string;
+  saveAsDraft?: boolean;
 }
 
-export interface GeneratedArticleResult {
-  title: string;
+export interface GeneratedArticleMetadata {
+  slug: string;
   excerpt: string;
-  content_markdown: string;
+  category: string;
+  categoryName: string;
   tags: string[];
   reading_time: number;
   suggestedThumbnail: string;
   suggestedImageKeyword: string;
+  status: 'draft' | 'published';
+}
+
+export interface GeneratedArticleResult {
+  title: string;
+  content?: string;
+  excerpt: string;
+  content_markdown: string;
+  tags: string[];
+  reading_time: number;
+  category?: string;
+  categoryName?: string;
+  suggestedThumbnail: string;
+  suggestedImageKeyword: string;
+  metadata?: GeneratedArticleMetadata;
+  draft?: Article;
+  article?: Article;
 }
 
 export interface AdminLoginResponse {
@@ -228,15 +247,44 @@ export async function resetArticlesApi(): Promise<{ success: boolean; articles: 
 // AI Generation API Endpoints
 // ----------------------------------------------------
 
+function normalizeGeneratedResult(raw: any): GeneratedArticleResult {
+  const contentMarkdown = String(raw?.content_markdown || raw?.content || '').trim();
+  const title = String(raw?.title || '').trim();
+  const meta = raw?.metadata || {};
+  const tags = Array.isArray(raw?.tags)
+    ? raw.tags
+    : Array.isArray(meta.tags)
+    ? meta.tags
+    : [];
+
+  return {
+    title,
+    content: contentMarkdown,
+    content_markdown: contentMarkdown,
+    excerpt: String(raw?.excerpt || meta.excerpt || '').trim(),
+    tags,
+    reading_time: Number(raw?.reading_time || meta.reading_time) || 5,
+    category: raw?.category || meta.category,
+    categoryName: raw?.categoryName || meta.categoryName,
+    suggestedThumbnail: raw?.suggestedThumbnail || meta.suggestedThumbnail || '',
+    suggestedImageKeyword: raw?.suggestedImageKeyword || meta.suggestedImageKeyword || 'history',
+    metadata: raw?.metadata,
+    draft: raw?.draft,
+    article: raw?.article,
+  };
+}
+
 export async function generateArticleWithAI(params: GenerateArticleParams): Promise<GeneratedArticleResult> {
-  return request<GeneratedArticleResult>('/api/generate-article', {
+  const raw = await request<GeneratedArticleResult>('/api/generate-article', {
     method: 'POST',
     body: JSON.stringify({
       topic: params.topic.trim(),
       category: params.category,
       customInstructions: params.customInstructions?.trim() || '',
+      saveAsDraft: Boolean(params.saveAsDraft),
     }),
   });
+  return normalizeGeneratedResult(raw);
 }
 
 // Alias
@@ -261,11 +309,13 @@ export async function generateArticleStreamApi(
 
   const response = await fetch('/api/generate-article-stream', {
     method: 'POST',
+    credentials: 'include',
     headers,
     body: JSON.stringify({
       topic: params.topic.trim(),
       category: params.category,
       customInstructions: params.customInstructions?.trim() || '',
+      saveAsDraft: Boolean(params.saveAsDraft),
     }),
   });
 
@@ -292,6 +342,36 @@ export async function generateArticleStreamApi(
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
   let completedArticle: GeneratedArticleResult | null = null;
+  let errorEmitted = false;
+
+  const processSseLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed || !trimmed.startsWith('data:')) return;
+    const jsonStr = trimmed.slice(5).trim();
+    if (!jsonStr) return;
+
+    let event: any;
+    try {
+      event = JSON.parse(jsonStr);
+    } catch (parseErr) {
+      console.warn('Failed to parse SSE line:', jsonStr, parseErr);
+      return;
+    }
+
+    if (event.type === 'start') {
+      callbacks.onStart?.(event.message || '');
+    } else if (event.type === 'chunk') {
+      callbacks.onChunk?.(event.text || '', event.accumulatedLength || 0);
+    } else if (event.type === 'complete' && event.data) {
+      completedArticle = normalizeGeneratedResult(event.data);
+      callbacks.onComplete?.(completedArticle);
+    } else if (event.type === 'error') {
+      const err = new ApiError(event.error || 'Unknown streaming error');
+      errorEmitted = true;
+      callbacks.onError?.(err);
+      throw err;
+    }
+  };
 
   try {
     while (true) {
@@ -299,33 +379,19 @@ export async function generateArticleStreamApi(
       if (done) break;
 
       buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || ''; // Keep remainder in buffer
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
 
       for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || !trimmed.startsWith('data: ')) continue;
-        const jsonStr = trimmed.substring(6).trim();
-        if (!jsonStr) continue;
+        processSseLine(line);
+      }
+    }
 
-        try {
-          const event = JSON.parse(jsonStr);
-          if (event.type === 'start') {
-            callbacks.onStart?.(event.message || '');
-          } else if (event.type === 'chunk') {
-            callbacks.onChunk?.(event.text || '', event.accumulatedLength || 0);
-          } else if (event.type === 'complete') {
-            completedArticle = event.data;
-            callbacks.onComplete?.(event.data);
-          } else if (event.type === 'error') {
-            const err = new ApiError(event.error || 'Unknown streaming error');
-            callbacks.onError?.(err);
-            throw err;
-          }
-        } catch (parseErr: any) {
-          if (parseErr instanceof ApiError) throw parseErr;
-          console.warn('Failed to parse SSE line:', jsonStr, parseErr);
-        }
+    // Flush any remaining UTF-8 bytes and trailing SSE lines without a final newline
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      for (const line of buffer.split(/\r?\n/)) {
+        processSseLine(line);
       }
     }
 
@@ -334,8 +400,16 @@ export async function generateArticleStreamApi(
     }
     return completedArticle;
   } catch (err: any) {
-    callbacks.onError?.(err);
+    if (!errorEmitted) {
+      callbacks.onError?.(err);
+    }
     throw err;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Reader already released
+    }
   }
 }
 

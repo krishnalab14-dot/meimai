@@ -16,6 +16,8 @@ import {
 
 interface ArticleState {
   articles: Article[];
+  adminArticles: Article[];
+  isAdminArticlesLoading: boolean;
   selectedArticle: Article | null;
   currentCategory: CategoryId | 'all';
   searchQuery: string;
@@ -38,6 +40,7 @@ interface ArticleState {
 
   // Actions
   fetchArticles: (showLoading?: boolean) => Promise<void>;
+  fetchAdminArticles: (showLoading?: boolean) => Promise<void>;
   fetchArticlesList: (showLoading?: boolean) => Promise<void>;
   loadArticleByIdOrSlug: (idOrSlug: string) => Promise<Article | null>;
   setSelectedArticle: (article: Article | null) => void;
@@ -63,6 +66,8 @@ interface ArticleState {
 
 export const useArticleStore = create<ArticleState>((set, get) => ({
   articles: [],
+  adminArticles: [],
+  isAdminArticlesLoading: false,
   selectedArticle: null,
   currentCategory: 'all',
   searchQuery: '',
@@ -102,6 +107,21 @@ export const useArticleStore = create<ArticleState>((set, get) => ({
         errorMessage: errMsg,
         isLoading: false 
       });
+    }
+  },
+
+  fetchAdminArticles: async (showLoading = true) => {
+    if (showLoading) set({ isAdminArticlesLoading: true });
+    try {
+      const response = await fetchArticles({ status: 'all', limit: 1000 });
+      const loaded = response.articles || [];
+      set({
+        adminArticles: loaded,
+        isAdminArticlesLoading: false,
+      });
+    } catch (err: any) {
+      console.error('Error fetching admin articles:', err);
+      set({ isAdminArticlesLoading: false });
     }
   },
 
@@ -240,23 +260,41 @@ export const useArticleStore = create<ArticleState>((set, get) => ({
   },
 
   addArticle: (newArticle: Article) => {
-    const { articles } = get();
-    set({ articles: [newArticle, ...articles] });
+    const { articles, adminArticles } = get();
+    const nextAdminArticles = [newArticle, ...adminArticles.filter(a => a.id !== newArticle.id)];
+    const nextPublicArticles =
+      newArticle.status === 'draft'
+        ? articles.filter(a => a.id !== newArticle.id)
+        : [newArticle, ...articles.filter(a => a.id !== newArticle.id)];
+    set({ articles: nextPublicArticles, adminArticles: nextAdminArticles });
   },
 
   updateArticleInList: (updatedArticle: Article) => {
-    const { articles, selectedArticle } = get();
-    const updatedArticles = articles.map(a => a.id === updatedArticle.id ? updatedArticle : a);
+    const { articles, adminArticles, selectedArticle } = get();
+    const updatedAdminArticles = adminArticles.some(a => a.id === updatedArticle.id)
+      ? adminArticles.map(a => a.id === updatedArticle.id ? updatedArticle : a)
+      : [updatedArticle, ...adminArticles];
+
+    let updatedArticles: Article[];
+    if (updatedArticle.status === 'draft') {
+      updatedArticles = articles.filter(a => a.id !== updatedArticle.id);
+    } else if (articles.some(a => a.id === updatedArticle.id)) {
+      updatedArticles = articles.map(a => a.id === updatedArticle.id ? updatedArticle : a);
+    } else {
+      updatedArticles = [updatedArticle, ...articles];
+    }
+
     const updatedSelected = selectedArticle && selectedArticle.id === updatedArticle.id ? updatedArticle : selectedArticle;
-    set({ articles: updatedArticles, selectedArticle: updatedSelected });
+    set({ articles: updatedArticles, adminArticles: updatedAdminArticles, selectedArticle: updatedSelected });
   },
 
   removeArticle: async (articleId: string) => {
     try {
       await deleteArticleApi(articleId);
-      const { articles, selectedArticle } = get();
+      const { articles, adminArticles, selectedArticle } = get();
       set({
         articles: articles.filter(a => a.id !== articleId),
+        adminArticles: adminArticles.filter(a => a.id !== articleId),
         selectedArticle: selectedArticle?.id === articleId ? null : selectedArticle,
       });
       return true;
@@ -270,7 +308,7 @@ export const useArticleStore = create<ArticleState>((set, get) => ({
     try {
       const res = await resetArticlesApi();
       if (res.success && res.articles) {
-        set({ articles: res.articles, selectedArticle: null });
+        set({ articles: res.articles, adminArticles: res.articles, selectedArticle: null });
         return true;
       }
       return false;

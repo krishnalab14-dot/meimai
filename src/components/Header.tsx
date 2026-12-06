@@ -11,7 +11,8 @@ import {
   HelpCircle,
   Landmark,
   Compass,
-  Zap
+  Zap,
+  ShieldCheck
 } from 'lucide-react';
 import { CategoryId } from '../types';
 import { CATEGORIES } from '../data/categories';
@@ -80,6 +81,16 @@ export const Header: React.FC<HeaderProps> = ({ onNavigate }) => {
       navigate(targetPath);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleGoToAdmin = () => {
+    setMobileMenuOpen(false);
+    setShowSearchInput(false);
+    if (onNavigate) {
+      onNavigate('/admin');
+    } else {
+      navigate('/admin');
+    }
   };
 
   const navItems: { id: CategoryId; name: string; icon: React.ReactNode; color: string }[] = [
@@ -197,7 +208,18 @@ export const Header: React.FC<HeaderProps> = ({ onNavigate }) => {
         </div>
 
         {/* Actions */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
+          {/* Temporary Admin shortcut button */}
+          <button
+            onClick={handleGoToAdmin}
+            id="header-admin-btn"
+            aria-label="Admin Dashboard"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition cursor-pointer shrink-0"
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>Admin</span>
+          </button>
+
           {/* Mobile search toggle */}
           <button
             onClick={() => setShowSearchInput(!showSearchInput)}

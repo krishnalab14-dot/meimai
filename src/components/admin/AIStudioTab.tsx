@@ -20,7 +20,9 @@ import {
   ArrowRight,
   Sliders,
   Save,
-  Check
+  Check,
+  AlertTriangle,
+  ExternalLink
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import Markdown from 'react-markdown';
@@ -34,7 +36,8 @@ import {
   fetchScheduledTopicsApi, 
   saveScheduledTopicApi, 
   deleteScheduledTopicApi,
-  ApiError 
+  ApiError,
+  GeneratedArticleSource
 } from '../../lib/api';
 import { OptimizedImage } from '../OptimizedImage';
 
@@ -61,6 +64,8 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
   const [generatedMarkdown, setGeneratedMarkdown] = useState('');
   const [generatedTags, setGeneratedTags] = useState<string[]>([]);
   const [generatedThumbnail, setGeneratedThumbnail] = useState('');
+  const [generatedSources, setGeneratedSources] = useState<GeneratedArticleSource[]>([]);
+  const [generatedUncertainClaims, setGeneratedUncertainClaims] = useState<string[]>([]);
   const [readingTime, setReadingTime] = useState<number>(5);
   const [hasGeneratedContent, setHasGeneratedContent] = useState(false);
   const [activePreviewMode, setActivePreviewMode] = useState<'editor' | 'preview' | 'split'>('split');
@@ -73,6 +78,7 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
   const [newScheduleCategory, setNewScheduleCategory] = useState<CategoryId>('unsolved-mysteries');
   const [isBatchRunning, setIsBatchRunning] = useState(false);
   const [batchProgressMsg, setBatchProgressMsg] = useState('');
+  const [batchSummaryMsg, setBatchSummaryMsg] = useState<string | null>(null);
 
   // Load scheduled topics from DB on mount
   useEffect(() => {
@@ -135,6 +141,8 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
     setGeneratedMarkdown('');
     setGeneratedTags([]);
     setGeneratedThumbnail('');
+    setGeneratedSources([]);
+    setGeneratedUncertainClaims([]);
     setHasGeneratedContent(false);
     setSaveSuccess(null);
 
@@ -159,6 +167,10 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
             setGeneratedMarkdown(finalArticle.content_markdown || finalArticle.content || '');
             setGeneratedTags(Array.isArray(finalArticle.tags) ? finalArticle.tags : []);
             setGeneratedThumbnail(finalArticle.suggestedThumbnail || '');
+            setGeneratedSources(Array.isArray(finalArticle.sources) ? finalArticle.sources : []);
+            setGeneratedUncertainClaims(
+              Array.isArray(finalArticle.uncertain_claims) ? finalArticle.uncertain_claims : []
+            );
             setReadingTime(finalArticle.reading_time || 5);
             setHasGeneratedContent(true);
             setIsStreaming(false);
@@ -274,15 +286,19 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
     }
   };
 
-  // Batch Generation Run
+  // Batch Generation Run (saves as drafts for editorial review)
   const handleRunBatch = async () => {
     const queued = scheduledTopics.filter(t => t.status === 'queued');
     if (queued.length === 0 || isBatchRunning) return;
 
     setIsBatchRunning(true);
+    setBatchSummaryMsg(null);
+    let savedDraftsCount = 0;
+    let failedCount = 0;
+
     for (let i = 0; i < queued.length; i++) {
       const item = queued[i];
-      setBatchProgressMsg(`உருவாக்குகிறது (${i + 1}/${queued.length}): ${item.topic}`);
+      setBatchProgressMsg(`பரிசீலனைக்கான வரைவாக உருவாக்குகிறது (${i + 1}/${queued.length}): ${item.topic}`);
 
       try {
         await saveScheduledTopicApi({ ...item, status: 'generating' });
@@ -303,13 +319,15 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
           thumbnail: result.suggestedThumbnail || 'https://images.unsplash.com/photo-1461360370896-922624d12aa1?auto=format&fit=crop&w=800&q=80',
           published_date: new Date().toISOString().split('T')[0],
           reading_time: result.reading_time || 5,
-          status: 'published',
+          status: 'draft',
         });
 
         addArticle(created);
+        savedDraftsCount++;
         await saveScheduledTopicApi({ ...item, status: 'completed', articleId: created.id });
       } catch (err: any) {
         console.error('Batch error on item:', item.topic, err);
+        failedCount++;
         await saveScheduledTopicApi({ ...item, status: 'failed', error: err?.message || 'பிழை' });
       }
       await loadScheduledTopics();
@@ -318,6 +336,18 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
     await Promise.all([fetchAdminArticles(false), fetchArticles(false)]);
     setIsBatchRunning(false);
     setBatchProgressMsg('');
+
+    if (savedDraftsCount > 0 && failedCount > 0) {
+      setBatchSummaryMsg(
+        `${savedDraftsCount} கட்டுரைகள் பரிசீலனைக்காக வரைவுகளாக (Drafts) சேமிக்கப்பட்டன. ${failedCount} தலைப்புகள் தோல்வியடைந்தன.`
+      );
+    } else if (savedDraftsCount > 0) {
+      setBatchSummaryMsg(
+        `${savedDraftsCount} கட்டுரைகள் பரிசீலனைக்காக வரைவுகளாக (Drafts) சேமிக்கப்பட்டன. கட்டுரை மேலாளரில் சரிபார்த்து வெளியிடலாம்.`
+      );
+    } else if (failedCount > 0) {
+      setBatchSummaryMsg(`${failedCount} தலைப்புகளுக்கான வரைவு உருவாக்கம் தோல்வியடைந்தது.`);
+    }
   };
 
   return (
@@ -466,6 +496,13 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
               </div>
             )}
 
+            {batchSummaryMsg && !isBatchRunning && (
+              <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 rounded-xl text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{batchSummaryMsg}</span>
+              </div>
+            )}
+
             {/* Add to queue form */}
             <form onSubmit={handleAddScheduleTopic} className="space-y-2">
               <div className="flex gap-2">
@@ -518,7 +555,7 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
                         t.status === 'failed' ? 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300' :
                         'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
                       }`}>
-                        {t.status === 'completed' ? 'முடிந்தது' : t.status === 'generating' ? 'உருவாகிறது' : t.status === 'failed' ? 'தோல்வி' : 'காத்திருப்பில்'}
+                        {t.status === 'completed' ? 'வரைவு சேமிக்கப்பட்டது' : t.status === 'generating' ? 'உருவாகிறது' : t.status === 'failed' ? 'தோல்வி' : 'காத்திருப்பில்'}
                       </span>
                       <button
                         type="button"
@@ -692,6 +729,60 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
                   )}
                 </div>
 
+                {/* Review Box: Uncertain Claims & Grounding Sources */}
+                {(generatedUncertainClaims.length > 0 || generatedSources.length > 0) && (
+                  <div className="p-4 bg-yellow-50 dark:bg-yellow-950/30 border border-yellow-300 dark:border-yellow-700/70 rounded-xl space-y-3 text-xs">
+                    <div className="flex items-center gap-2 font-bold text-yellow-900 dark:text-yellow-200">
+                      <AlertTriangle className="w-4 h-4 text-yellow-700 dark:text-yellow-400 shrink-0" />
+                      <span>சரிபார்க்க வேண்டியவை</span>
+                    </div>
+
+                    {generatedUncertainClaims.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="font-semibold text-yellow-900 dark:text-yellow-300">
+                          உறுதிப்படுத்த வேண்டிய / மாறுபட்ட குறிப்புகள்:
+                        </p>
+                        <ul className="list-disc pl-5 space-y-1 text-yellow-900/90 dark:text-yellow-100/90">
+                          {generatedUncertainClaims.map((claim, idx) => (
+                            <li key={idx}>{claim}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {generatedSources.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="font-semibold text-yellow-900 dark:text-yellow-300">
+                          ஆய்வு மூலங்கள் ({generatedSources.length}):
+                        </p>
+                        <ul className="space-y-1 text-yellow-900/90 dark:text-yellow-100/90">
+                          {generatedSources.map((src, idx) => {
+                            const hasSafeUrl = /^https?:\/\//i.test(src.uri || '');
+                            return (
+                              <li key={idx} className="flex items-start gap-1.5">
+                                <span className="text-yellow-700 dark:text-yellow-400">•</span>
+                                {hasSafeUrl ? (
+                                  <a
+                                    href={src.uri}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 underline decoration-yellow-600/60 hover:text-yellow-700 dark:hover:text-yellow-200 break-all"
+                                  >
+                                    <span>{src.title || src.uri}</span>
+                                    <ExternalLink className="w-3 h-3 shrink-0" />
+                                  </a>
+                                ) : (
+                                  <span>{src.title || src.uri}</span>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Publish and Save Action Buttons */}
                 <div className="pt-4 border-t border-stone-200 dark:border-stone-800 flex flex-wrap items-center justify-between gap-3">
                   <div className="text-xs text-stone-400">
@@ -702,19 +793,19 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
                     <button
                       type="button"
                       disabled={isSaving || !generatedMarkdown}
-                      onClick={() => handlePublish(true)}
-                      className="px-4 py-2 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-300 text-xs font-bold rounded-xl transition cursor-pointer disabled:opacity-50"
+                      onClick={() => handlePublish(false)}
+                      className="px-4 py-2 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 text-xs font-bold rounded-xl transition cursor-pointer disabled:opacity-50"
                     >
-                      வரைவாக சேமி (Draft)
+                      உடனே வெளியிடு (Publish)
                     </button>
                     <button
                       type="button"
                       disabled={isSaving || !generatedMarkdown}
-                      onClick={() => handlePublish(false)}
+                      onClick={() => handlePublish(true)}
                       className="flex items-center gap-2 px-6 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl shadow-md transition cursor-pointer disabled:opacity-50"
                     >
                       <Save className="w-4 h-4" />
-                      <span>{isSaving ? 'வெளியிடப்படுகிறது...' : 'உடனே வெளியிடு (Publish)'}</span>
+                      <span>{isSaving ? 'சேமிக்கப்படுகிறது...' : 'வரைவாக சேமி (Draft)'}</span>
                     </button>
                   </div>
                 </div>

@@ -1,7 +1,7 @@
 import express from "express";
 import { GoogleGenAI, Type } from "@google/genai";
 import { Article, CategoryId } from "../../src/types";
-import { getSiteSetting, insertArticle } from "../db";
+import { fetchArticlesFromDb, getSiteSetting, insertArticle } from "../db";
 
 // Active Gemini text model for article generation
 export const GEMINI_ARTICLE_MODEL = "gemini-4-hydrogen";
@@ -45,7 +45,32 @@ export const CATEGORY_NAMES: Record<string, string> = {
   "amazing-facts": "ஆச்சரியமூட்டும் உண்மைகள்",
 };
 
-export const TAMIL_SYSTEM_INSTRUCTION = `நீ ஒரு தமிழ் வரலாறு மற்றும் அறிவியல் தளத்திற்கான தொழில்முறை content writer. உண்மையான வரலாற்று தரவு, தேதிகள், நபர்கள் மட்டுமே பயன்படுத்து. உறுதியாக தெரியாத தகவல்களை 'சில ஆய்வாளர்களின் கருத்துப்படி' என குறிப்பிடு. கட்டுரையை தெளிவான H2 தலைப்புகளுடன் பிரி. தொழில்முறையான, எளிதில் புரியும் தமிழ் நடையில் எழுது. குறைவாக அறியப்பட்ட உண்மைகளுக்கு முன்னுரிமை கொடு. இறுதியில் 'முடிவுரை' பகுதி கட்டாயம் இருக்க வேண்டும். 800-1200 வார்த்தைகள். Markdown format, H2 (##) headings மட்டும். எப்போதும் செல்லுபடியாகும் JSON வடிவில் மட்டுமே பதில் அளிக்கவும்.`;
+export const TAMIL_SYSTEM_INSTRUCTION = `You are a fact-grounded editor and writer for a Tamil history and science publication.
+Write ALL article output fields (title, excerpt, content_markdown, tags, uncertain_claims) in clear, natural, journalistic Tamil. Only suggestedImageKeyword should be in English.
+
+STRICT FACTUALITY RULES:
+1. Write ONLY facts explicitly supported by the provided research notes. Never add details, names, dates, numbers, or explanations from memory.
+2. Never invent names, places, dates, numbers, statistics, quotes, books, studies, or titles. Never coin or fabricate names for real places.
+3. Use "about" (e.g., "சுமார்") or ranges unless the research notes give an exact figure. Never include made-up percentages.
+4. Avoid "first", "only", "oldest", "proven", or "confirmed" unless widely accepted and clearly established in the research notes. For contested topics, state who makes the claim and that others disagree.
+5. Present theories as hypotheses, never as settled facts. Do not repeat popular myths as truth. Always give the year for time-sensitive numbers.
+6. Do NOT use phrases like "சில ஆய்வாளர்களின் கருத்துப்படி" to hide a claim you are unsure about. If you are unsure or lack solid support in the research notes, leave the claim out entirely.
+7. No clickbait or sensationalism. The title must be accurate and strictly match the content (for example, if the title promises "10 facts", write exactly 10 facts).
+8. Target length: 600-1000 words in Tamil. Fewer sections is completely fine if verified facts are limited. Never pad or repeat content to increase length.
+9. Use clean Markdown with H2 (##) headings only, and ALWAYS keep a "## முடிவுரை" conclusion section. Do not write a "## மூலங்கள்" section yourself (it will be appended automatically from verified sources).
+10. Record any disputed, uncertain, approximate, or verification-worthy claims mentioned in the article inside the "uncertain_claims" JSON array in Tamil (or [] if none).
+11. Always respond strictly in valid JSON matching the requested schema.`;
+
+export interface ResearchSource {
+  title: string;
+  uri: string;
+}
+
+export interface ResearchResult {
+  notes: string;
+  facts: string[];
+  sources: ResearchSource[];
+}
 
 export interface GeneratedArticleMetadata {
   slug: string;
@@ -70,9 +95,21 @@ export interface GeneratedArticlePayload {
   categoryName: string;
   suggestedThumbnail: string;
   suggestedImageKeyword: string;
+  sources: ResearchSource[];
+  uncertain_claims: string[];
   metadata: GeneratedArticleMetadata;
   draft?: Article;
   article?: Article;
+}
+
+class GenerationHttpError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "GenerationHttpError";
+    this.status = status;
+  }
 }
 
 export function pickRandomImage(category: string): string {
@@ -94,6 +131,246 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+// ---------------------------------------------------------------------------
+// Duplicate Topic Detection
+// ---------------------------------------------------------------------------
+
+const DUPLICATE_STOPWORDS = new Set([
+  "மற்றும்",
+  "பற்றிய",
+  "பற்றி",
+  "உண்மைகள்",
+  "மர்மம்",
+  "மர்மங்கள்",
+  "வரலாறு",
+  "அறிவியல்",
+  "கட்டுரை",
+  "உள்ள",
+  "என்ன",
+  "ஒரு",
+  "இந்த",
+  "அந்த",
+  "எப்படி",
+  "ஏன்",
+  "ஆண்டுகளுக்கு",
+  "முந்தைய",
+  "முழு",
+  "விளக்கம்",
+  "the",
+  "and",
+  "for",
+  "with",
+  "about",
+  "from",
+  "that",
+  "this",
+  "facts",
+  "mystery",
+  "mysteries",
+  "history",
+  "science",
+  "tamil",
+  "article",
+]);
+
+function normalizeTextForComparison(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractMeaningfulTokens(text: string): string[] {
+  const normalized = normalizeTextForComparison(text);
+  if (!normalized) return [];
+  const rawTokens = normalized.split(" ").filter((token) => token.length >= 2);
+  const filtered = rawTokens.filter((token) => !DUPLICATE_STOPWORDS.has(token));
+  return Array.from(new Set(filtered.length > 0 ? filtered : rawTokens));
+}
+
+function tokensMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.length >= 5 && b.length >= 5) {
+    const minLen = Math.min(a.length, b.length);
+    const maxLen = Math.max(a.length, b.length);
+    if (minLen / maxLen >= 0.65 && (a.startsWith(b.slice(0, minLen)) || b.startsWith(a.slice(0, minLen)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findDuplicateArticle(topic: string, existingArticles: Article[]): Article | null {
+  const normTopic = normalizeTextForComparison(topic);
+  if (!normTopic) return null;
+
+  const topicTokens = extractMeaningfulTokens(topic);
+
+  for (const article of existingArticles) {
+    const normTitle = normalizeTextForComparison(article.title || "");
+    if (!normTitle) continue;
+
+    // 1. Exact match
+    if (normTopic === normTitle) {
+      return article;
+    }
+
+    // 2. Direct substring containment for substantial phrases
+    if (
+      (normTopic.length >= 12 && normTitle.includes(normTopic)) ||
+      (normTitle.length >= 12 && normTopic.includes(normTitle))
+    ) {
+      return article;
+    }
+
+    // 3. Meaningful token overlap (handles Tamil inflections and reworded titles)
+    const titleTokens = extractMeaningfulTokens(article.title || "");
+    if (topicTokens.length === 0 || titleTokens.length === 0) continue;
+
+    let matchedCount = 0;
+    for (const tToken of topicTokens) {
+      if (titleTokens.some((eToken) => tokensMatch(tToken, eToken))) {
+        matchedCount++;
+      }
+    }
+
+    const minTokenCount = Math.min(topicTokens.length, titleTokens.length);
+    const unionCount = topicTokens.length + titleTokens.length - matchedCount;
+    const overlapRatio = minTokenCount > 0 ? matchedCount / minTokenCount : 0;
+    const jaccard = unionCount > 0 ? matchedCount / unionCount : 0;
+
+    if (
+      (matchedCount >= 2 && overlapRatio >= 0.65) ||
+      (matchedCount >= 2 && jaccard >= 0.5) ||
+      (topicTokens.length === 1 && topicTokens[0].length >= 6 && matchedCount === 1 && titleTokens.length <= 3)
+    ) {
+      return article;
+    }
+  }
+
+  return null;
+}
+
+async function ensureNotDuplicateTopic(topic: string): Promise<void> {
+  const { articles } = await fetchArticlesFromDb({
+    status: "all",
+    limit: 1000,
+    page: 1,
+  });
+
+  const duplicate = findDuplicateArticle(topic, articles);
+  if (duplicate) {
+    const statusLabel = duplicate.status === "draft" ? "வரைவு" : "வெளியிடப்பட்டது";
+    throw new GenerationHttpError(
+      409,
+      `இந்த தலைப்பு ஏற்கனவே உள்ள கட்டுரையுடன் ஒத்துப்போகிறது: "${duplicate.title}" (${statusLabel}). வேறு புதிய தலைப்பைத் தேர்ந்தெடுக்கவும்.`
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Google Search Grounded Research Step
+// ---------------------------------------------------------------------------
+
+function extractSolidFacts(notes: string): string[] {
+  if (!notes) return [];
+
+  const lines = notes.split(/\r?\n/);
+  const items: string[] = [];
+  let currentItem = "";
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    const numberedMatch = line.match(/^(?:\*{0,2})\d+[.):-]\*{0,2}\s+(.+)$/);
+    if (numberedMatch) {
+      if (currentItem) items.push(currentItem.trim());
+      currentItem = numberedMatch[1].trim();
+    } else if (currentItem && !/^#{1,6}\s/.test(line)) {
+      currentItem += " " + line;
+    }
+  }
+  if (currentItem) {
+    items.push(currentItem.trim());
+  }
+
+  const unknownOnlyPattern =
+    /^(?:unknown|not found|no verified|unavailable|cannot be verified|unverified|தெரியவில்லை|தகவல் கிடைக்கவில்லை)\b/i;
+
+  return items.filter((item) => {
+    const plain = item.replace(/[*_`~]/g, "").trim();
+    if (plain.length < 18) return false;
+    if (unknownOnlyPattern.test(plain)) return false;
+    if (/^[^a-zA-Z0-9\u0B80-\u0BFF]*unknown[^a-zA-Z0-9\u0B80-\u0BFF]*$/i.test(plain)) return false;
+    return true;
+  });
+}
+
+function extractGroundingSources(response: any): ResearchSource[] {
+  const chunks = response?.candidates?.[0]?.groundingMetadata?.groundingChunks;
+  if (!Array.isArray(chunks)) return [];
+
+  const sourcesMap = new Map<string, ResearchSource>();
+  for (const chunk of chunks) {
+    const web = chunk?.web;
+    const uri = typeof web?.uri === "string" ? web.uri.trim() : "";
+    let title = typeof web?.title === "string" ? web.title.trim() : "";
+
+    if (!uri && !title) continue;
+    if (!title && uri) {
+      try {
+        title = new URL(uri).hostname.replace(/^www\./, "");
+      } catch {
+        title = uri;
+      }
+    }
+
+    const dedupKey = uri ? uri.toLowerCase() : title.toLowerCase();
+    if (!sourcesMap.has(dedupKey)) {
+      sourcesMap.set(dedupKey, { title, uri });
+    }
+  }
+
+  return Array.from(sourcesMap.values());
+}
+
+export async function researchTopic(ai: GoogleGenAI, topic: string): Promise<ResearchResult> {
+  const researchPrompt = `Research the following topic carefully using Google Search: "${topic.trim()}"
+
+Provide 8 to 15 numbered verified facts about this topic.
+Instructions:
+- List each verified fact on its own numbered line: "1. <verified fact> (Source: <publication or site name>)"
+- Include exact dates, places, names, and years for time-sensitive numbers ONLY when confirmed by search results.
+- Explicitly mark any disputed, debated, or uncertain points (note who claims it and that others disagree).
+- If a detail cannot be verified from reliable sources, write "unknown" instead of guessing.
+- Never invent names, dates, statistics, quotes, books, or studies.`;
+
+  const response = await executeWithRetry(async () => {
+    return await ai.models.generateContent({
+      model: GEMINI_ARTICLE_MODEL,
+      contents: researchPrompt,
+      config: {
+        tools: [{ googleSearch: {} }],
+      },
+    });
+  });
+
+  const notes = (response.text || "").trim();
+  const sources = extractGroundingSources(response);
+  const facts = extractSolidFacts(notes);
+
+  if (facts.length < 5 || sources.length === 0) {
+    throw new GenerationHttpError(
+      422,
+      "போதுமான நம்பகமான தகவல் கிடைக்கவில்லை. இந்த தலைப்புக்கான ஆதாரப்பூர்வமான தரவுகள் குறைவாக உள்ளதால் கட்டுரை உருவாக்கப்படவில்லை."
+    );
+  }
+
+  return { notes, facts, sources };
 }
 
 /**
@@ -245,45 +522,60 @@ export async function executeWithRetry<T>(
   }
 }
 
-function buildArticlePrompt(topic: string, categoryName: string, customInstructions?: string): string {
+function buildArticlePrompt(
+  topic: string,
+  categoryName: string,
+  researchNotes: string,
+  customInstructions?: string
+): string {
   return `தலைப்பு: "${topic.trim()}"
 பிரிவு: ${categoryName}
-${customInstructions?.trim() ? `கூடுதல் வழிகாட்டுதல்: ${customInstructions.trim()}` : ""}
+${customInstructions?.trim() ? `கூடுதல் வழிகாட்டுதல் (கீழே உள்ள ஆய்வுக் குறிப்புகளுக்குள் மட்டுமே இருக்க வேண்டும்): ${customInstructions.trim()}` : ""}
 
-கீழ்கண்ட அமைப்பில் ஒரு முழுமையான, ஆழமான, சுவாரஸ்யமான தமிழ் கட்டுரையை JSON வடிவில் உருவாக்கு:
-1. title: கவர்ச்சிகரமான, தொழில்முறை தமிழ் தலைப்பு
-2. excerpt: வாசகரை ஈர்க்கும் 2-3 வரிகள் கொண்ட தமிழ் அறிமுகச் சுருக்கம்
-3. content_markdown: 
-   - கவர்ச்சிகரமான தொடக்க பத்தி (2-3 வரிகள்)
-   - தலைப்பை பல கோணங்களில் ஆராயும் 4 முதல் 6 தெளிவான H2 (##) பிரிவுகள்
-   - வரலாற்று அல்லது அறிவியல் தாக்கத்தை விளக்கும் "## முடிவுரை" பகுதி (கட்டாயம்)
-   - 800 முதல் 1200 வார்த்தைகள்
-4. tags: இந்த கட்டுரைக்கான 5 மிகச்சரியான தமிழ் SEO குறிச்சொற்கள் (Tags)
-5. reading_time: படிக்கும் நேரம் (நிமிடங்களில், உதாரணம்: 5)
-6. suggestedImageKeyword: Unsplash தேடலுக்கு உதவும் ஆங்கில சொல் (உதாரணம்: ancient temple, deep space, ocean abyss, pyramid)`;
+=== VERIFIED RESEARCH NOTES (ONLY ALLOWED SOURCE) ===
+${researchNotes.trim()}
+=== END OF RESEARCH NOTES ===
+
+மேலே உள்ள ஆய்வுக் குறிப்புகளில் உள்ள உறுதிப்படுத்தப்பட்ட தகவல்களை மட்டுமே பயன்படுத்தி (நினைவிலிருந்து எதையும் சேர்க்காமல்) ஒரு தமிழ் கட்டுரையை JSON வடிவில் உருவாக்கு:
+1. title: உள்ளடக்கத்திற்கு துல்லியமாகப் பொருந்தும், மிகைப்படுத்தலில்லாத தமிழ் தலைப்பு
+2. excerpt: கட்டுரையின் முக்கிய உண்மைகளைச் சுருக்கமாகக் கூறும் 2-3 வரிகள் கொண்ட தமிழ் அறிமுகம்
+3. content_markdown:
+   - தெளிவான தொடக்க பத்தி (2-3 வரிகள்)
+   - உறுதிப்படுத்தப்பட்ட தகவல்களைப் பகுக்கும் தெளிவான H2 (##) பிரிவுகள் (தகவல்கள் குறைவாக இருந்தால் குறைந்த பிரிவுகளே போதும்; தேவையற்ற நீட்டிப்பு வேண்டாம்)
+   - "## முடிவுரை" பகுதி (கட்டாயம்)
+   - 600 முதல் 1000 வார்த்தைகள் (தரவுகள் குறைவாக இருந்தால் நிரப்ப வேண்டாம்)
+4. tags: இந்த கட்டுரைக்கான 5 துல்லியமான தமிழ் SEO குறிச்சொற்கள் (Tags)
+5. reading_time: படிக்கும் நேரம் (நிமிடங்களில், உதாரணம்: 4)
+6. suggestedImageKeyword: Unsplash தேடலுக்கு உதவும் ஆங்கில சொல் (உதாரணம்: ancient temple, deep space, ocean abyss, pyramid)
+7. uncertain_claims: கட்டுரையில் உள்ள மாறுபட்ட கருத்துகள், தோராயமான தரவுகள் அல்லது ஆசிரியர் சரிபார்க்க வேண்டிய குறிப்புகளின் பட்டியல் (தமிழில்; எதுவும் இல்லையெனில் [])`;
 }
 
 const ARTICLE_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
   properties: {
-    title: { type: Type.STRING, description: "Engaging Tamil title" },
-    excerpt: { type: Type.STRING, description: "2-3 line Tamil excerpt" },
+    title: { type: Type.STRING, description: "Accurate non-clickbait Tamil title matching the content" },
+    excerpt: { type: Type.STRING, description: "2-3 line factual Tamil excerpt" },
     content_markdown: {
       type: Type.STRING,
-      description: "Full article markdown with H2 sections and முடிவுரை",
+      description: "Fact-grounded Tamil article markdown with H2 sections and முடிவுரை",
     },
     tags: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
-      description: "5 Tamil SEO tags",
+      description: "Up to 5 Tamil SEO tags",
     },
     reading_time: { type: Type.INTEGER, description: "Reading time in minutes" },
     suggestedImageKeyword: {
       type: Type.STRING,
       description: "English keyword for thumbnail image",
     },
+    uncertain_claims: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: "List of disputed, uncertain, or review-worthy claims in Tamil (empty array if none)",
+    },
   },
-  required: ["title", "excerpt", "content_markdown", "tags", "reading_time"],
+  required: ["title", "excerpt", "content_markdown", "tags", "reading_time", "uncertain_claims"],
 };
 
 function buildSlug(keyword: string): string {
@@ -323,27 +615,65 @@ function normalizeTags(rawTags: any): string[] {
   return ["வரலாறு", "அறிவியல்", "மர்மம்", "தமிழ்", "உண்மைகள்"];
 }
 
+function normalizeUncertainClaims(rawClaims: any): string[] {
+  if (Array.isArray(rawClaims)) {
+    return rawClaims
+      .map((item) => String(item || "").trim())
+      .filter(Boolean);
+  }
+  if (typeof rawClaims === "string" && rawClaims.trim()) {
+    return [rawClaims.trim()];
+  }
+  return [];
+}
+
+function appendSourcesSection(markdown: string, sources: ResearchSource[]): string {
+  if (!sources || sources.length === 0) return markdown;
+
+  const seenTitles = new Set<string>();
+  const uniqueTitles: string[] = [];
+  for (const src of sources) {
+    const label = (src.title || src.uri || "").trim();
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (!seenTitles.has(key)) {
+      seenTitles.add(key);
+      uniqueTitles.push(label);
+    }
+  }
+
+  if (uniqueTitles.length === 0) return markdown;
+
+  // Remove any model-generated "## மூலங்கள்" tail so verified grounding sources are authoritative
+  const withoutExistingSources = markdown.replace(/\n*##\s*மூலங்கள்[\s\S]*$/i, "").trim();
+  const sourceBullets = uniqueTitles.map((title) => `- ${title}`).join("\n");
+  return `${withoutExistingSources}\n\n## மூலங்கள்\n\n${sourceBullets}`;
+}
+
 /**
- * Validates and constructs a consistent JSON payload with title, content, and metadata.
+ * Validates and constructs a consistent JSON payload with title, content, sources, uncertain_claims, and metadata.
  */
 export function buildGeneratedArticlePayload(
   rawData: Record<string, any>,
   category: string,
-  status: "draft" | "published" = "draft"
+  status: "draft" | "published" = "draft",
+  sources: ResearchSource[] = []
 ): GeneratedArticlePayload {
   const title = String(rawData.title || "").trim();
-  const contentMarkdown = String(rawData.content_markdown || rawData.content || "").trim();
+  const baseMarkdown = String(rawData.content_markdown || rawData.content || "").trim();
 
-  if (!title || !contentMarkdown) {
+  if (!title || !baseMarkdown) {
     throw new Error("AI வழங்கிய பதிலில் கட்டுரைக்கான தலைப்பு அல்லது உள்ளடக்கம் விடுபட்டுள்ளது.");
   }
 
+  const contentMarkdown = appendSourcesSection(baseMarkdown, sources);
   const categoryName = CATEGORY_NAMES[category] || category;
   const excerpt =
     String(rawData.excerpt || "").trim() ||
-    contentMarkdown.replace(/[#*`>\-_]/g, "").trim().slice(0, 180) + "...";
+    baseMarkdown.replace(/[#*`>\-_]/g, "").trim().slice(0, 180) + "...";
   const tags = normalizeTags(rawData.tags);
-  const readingTime = estimateReadingTime(contentMarkdown, rawData.reading_time);
+  const uncertainClaims = normalizeUncertainClaims(rawData.uncertain_claims);
+  const readingTime = estimateReadingTime(baseMarkdown, rawData.reading_time);
   const suggestedImageKeyword = String(rawData.suggestedImageKeyword || "history").trim() || "history";
   const suggestedThumbnail = pickRandomImage(category);
   const slug = buildSlug(suggestedImageKeyword);
@@ -359,6 +689,8 @@ export function buildGeneratedArticlePayload(
     categoryName,
     suggestedThumbnail,
     suggestedImageKeyword,
+    sources,
+    uncertain_claims: uncertainClaims,
     metadata: {
       slug,
       excerpt,
@@ -377,7 +709,7 @@ async function resolveSystemInstruction(): Promise<string> {
   try {
     const extra = await getSiteSetting("systemPromptInstructions", "");
     if (extra && extra.trim()) {
-      return `${TAMIL_SYSTEM_INSTRUCTION}\n\nகூடுதல் தளம் சார்ந்த வழிகாட்டுதல்: ${extra.trim()}`;
+      return `${TAMIL_SYSTEM_INSTRUCTION}\n\nAdditional site-specific guidance (never override the strict factuality rules above): ${extra.trim()}`;
     }
   } catch {
     // Ignore settings lookup errors and use base system instruction
@@ -425,6 +757,13 @@ async function persistDraftArticle(payload: GeneratedArticlePayload): Promise<Ar
 }
 
 function formatGenerationError(error: any): { status: number; message: string } {
+  if (error instanceof GenerationHttpError) {
+    return {
+      status: error.status,
+      message: error.message,
+    };
+  }
+
   const errMsg = String(error?.message || "");
   const status = Number(error?.status || error?.statusCode) || 500;
 
@@ -477,8 +816,8 @@ function formatGenerationError(error: any): { status: number; message: string } 
 
 /**
  * POST /api/generate-article (and /api/generate)
- * Generates a structured Tamil article in JSON format (title, content, and metadata)
- * and optionally saves it directly as a draft when `saveAsDraft: true`.
+ * Checks for duplicate topics, researches with Google Search grounding, then writes
+ * a fact-grounded Tamil article in JSON format and optionally saves it as a draft.
  */
 export async function handleGenerateArticle(req: express.Request, res: express.Response) {
   try {
@@ -491,11 +830,18 @@ export async function handleGenerateArticle(req: express.Request, res: express.R
       return res.status(400).json({ error: "பிரிவு (Category) அவசியமானது." });
     }
 
+    // Step 1: Duplicate check across all statuses (including drafts)
+    await ensureNotDuplicateTopic(topic);
+
     const catName = CATEGORY_NAMES[category] || "பொது அறிவியல் மற்றும் வரலாறு";
-    const prompt = buildArticlePrompt(topic, catName, customInstructions);
     const systemInstruction = await resolveSystemInstruction();
     const ai = getGeminiClient();
 
+    // Step 2: Fact-grounded research using Google Search
+    const research = await researchTopic(ai, topic);
+
+    // Step 3: Write structured Tamil article using ONLY the research notes
+    const prompt = buildArticlePrompt(topic, catName, research.notes, customInstructions);
     const response = await executeWithRetry(async () => {
       return await ai.models.generateContent({
         model: GEMINI_ARTICLE_MODEL,
@@ -509,7 +855,7 @@ export async function handleGenerateArticle(req: express.Request, res: express.R
     });
 
     const parsed = parseGeminiJsonResponse(response.text);
-    const payload = buildGeneratedArticlePayload(parsed, category, "draft");
+    const payload = buildGeneratedArticlePayload(parsed, category, "draft", research.sources);
 
     if (saveAsDraft === true) {
       const savedDraft = await persistDraftArticle(payload);
@@ -527,10 +873,27 @@ export async function handleGenerateArticle(req: express.Request, res: express.R
 
 /**
  * POST /api/generate-article-stream
- * Streams Gemini article generation progress via Server-Sent Events (SSE)
- * and emits a final validated JSON payload (`title`, `content`, `content_markdown`, `metadata`).
+ * Validates duplicates, performs Google Search research, then streams Gemini article
+ * generation progress via SSE and emits the final validated JSON payload.
  */
 export async function handleGenerateArticleStream(req: express.Request, res: express.Response) {
+  const { topic, category, customInstructions, saveAsDraft } = req.body || {};
+
+  if (!topic || typeof topic !== "string" || !topic.trim()) {
+    return res.status(400).json({ error: "தலைப்பு (Topic) அவசியமானது." });
+  }
+  if (!category || typeof category !== "string" || !category.trim()) {
+    return res.status(400).json({ error: "பிரிவு (Category) அவசியமானது." });
+  }
+
+  // Step 1: Duplicate check before starting SSE stream so HTTP 409 is returned cleanly
+  try {
+    await ensureNotDuplicateTopic(topic);
+  } catch (error: any) {
+    const { status, message } = formatGenerationError(error);
+    return res.status(status).json({ error: message });
+  }
+
   res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
@@ -551,23 +914,21 @@ export async function handleGenerateArticleStream(req: express.Request, res: exp
   };
 
   try {
-    const { topic, category, customInstructions, saveAsDraft } = req.body || {};
-
-    if (!topic || typeof topic !== "string" || !topic.trim()) {
-      sendEvent({ type: "error", error: "தலைப்பு (Topic) அவசியமானது." });
-      return res.end();
-    }
-    if (!category || typeof category !== "string" || !category.trim()) {
-      sendEvent({ type: "error", error: "பிரிவு (Category) அவசியமானது." });
-      return res.end();
-    }
-
     const catName = CATEGORY_NAMES[category] || "பொது அறிவியல் மற்றும் வரலாறு";
-    const prompt = buildArticlePrompt(topic, catName, customInstructions);
     const systemInstruction = await resolveSystemInstruction();
     const ai = getGeminiClient();
 
-    sendEvent({ type: "start", message: "Gemini AI கட்டுரை உருவாக்கம் தொடங்குகிறது..." });
+    // Step 2: Grounded research step
+    sendEvent({ type: "start", message: "ஆதாரங்களைத் தேடுகிறது..." });
+    const research = await researchTopic(ai, topic);
+
+    if (clientClosed) {
+      return res.end();
+    }
+
+    // Step 3: Stream article writing step using ONLY the research notes
+    const prompt = buildArticlePrompt(topic, catName, research.notes, customInstructions);
+    sendEvent({ type: "start", message: "ஆய்வுக் கட்டுரை எழுதப்படுகிறது..." });
 
     const responseStream = await executeWithRetry(async () => {
       return await ai.models.generateContentStream({
@@ -601,7 +962,7 @@ export async function handleGenerateArticleStream(req: express.Request, res: exp
     }
 
     const parsed = parseGeminiJsonResponse(fullAccumulatedText);
-    const payload = buildGeneratedArticlePayload(parsed, category, "draft");
+    const payload = buildGeneratedArticlePayload(parsed, category, "draft", research.sources);
 
     if (saveAsDraft === true) {
       const savedDraft = await persistDraftArticle(payload);
@@ -617,8 +978,8 @@ export async function handleGenerateArticleStream(req: express.Request, res: exp
     return res.end();
   } catch (error: any) {
     console.error("Streaming article generation error:", error);
-    const { message } = formatGenerationError(error);
-    sendEvent({ type: "error", error: message });
+    const { status, message } = formatGenerationError(error);
+    sendEvent({ type: "error", status, error: message });
     return res.end();
   }
 }

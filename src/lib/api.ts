@@ -36,6 +36,11 @@ export interface GeneratedArticleMetadata {
   status: 'draft' | 'published';
 }
 
+export interface GeneratedArticleSource {
+  title: string;
+  uri: string;
+}
+
 export interface GeneratedArticleResult {
   title: string;
   content?: string;
@@ -47,6 +52,8 @@ export interface GeneratedArticleResult {
   categoryName?: string;
   suggestedThumbnail: string;
   suggestedImageKeyword: string;
+  sources?: GeneratedArticleSource[];
+  uncertain_claims?: string[];
   metadata?: GeneratedArticleMetadata;
   draft?: Article;
   article?: Article;
@@ -257,6 +264,22 @@ function normalizeGeneratedResult(raw: any): GeneratedArticleResult {
     ? meta.tags
     : [];
 
+  const sources: GeneratedArticleSource[] = Array.isArray(raw?.sources)
+    ? raw.sources
+        .filter((s: any) => s && (typeof s.title === 'string' || typeof s.uri === 'string'))
+        .map((s: any) => ({
+          title: String(s.title || s.uri || '').trim(),
+          uri: String(s.uri || '').trim(),
+        }))
+        .filter((s: GeneratedArticleSource) => Boolean(s.title || s.uri))
+    : [];
+
+  const uncertainClaims: string[] = Array.isArray(raw?.uncertain_claims)
+    ? raw.uncertain_claims
+        .map((claim: any) => String(claim || '').trim())
+        .filter(Boolean)
+    : [];
+
   return {
     title,
     content: contentMarkdown,
@@ -268,6 +291,8 @@ function normalizeGeneratedResult(raw: any): GeneratedArticleResult {
     categoryName: raw?.categoryName || meta.categoryName,
     suggestedThumbnail: raw?.suggestedThumbnail || meta.suggestedThumbnail || '',
     suggestedImageKeyword: raw?.suggestedImageKeyword || meta.suggestedImageKeyword || 'history',
+    sources,
+    uncertain_claims: uncertainClaims,
     metadata: raw?.metadata,
     draft: raw?.draft,
     article: raw?.article,
@@ -366,7 +391,7 @@ export async function generateArticleStreamApi(
       completedArticle = normalizeGeneratedResult(event.data);
       callbacks.onComplete?.(completedArticle);
     } else if (event.type === 'error') {
-      const err = new ApiError(event.error || 'Unknown streaming error');
+      const err = new ApiError(event.error || 'Unknown streaming error', Number(event.status) || 500);
       errorEmitted = true;
       callbacks.onError?.(err);
       throw err;

@@ -151,6 +151,8 @@ export const useArticleStore = create<ArticleState>((set, get) => ({
       }
     } else if (path === '/admin' || path.startsWith('/admin')) {
       set({ showAdminPanel: true, selectedArticle: null });
+    } else if (path === '/privacy-policy' || path === '/terms-of-service') {
+      set({ selectedArticle: null, showAdminPanel: false, currentCategory: 'all' });
     } else if (path === '/') {
       set({ selectedArticle: null, showAdminPanel: false });
     }

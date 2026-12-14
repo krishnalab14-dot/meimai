@@ -41,3 +41,19 @@ Use `supabase-schema.sql` to initialize the Supabase database schema. The server
 ## Health check
 
 `GET /api/health` returns HTTP 200 when the server process is running.
+
+## Docker deployment
+
+```bash
+docker build -t meimai .
+docker run --rm -p 3000:3000 \
+  -e NODE_ENV=production \
+  -e SESSION_SECRET='replace-with-a-long-random-value' \
+  -e ADMIN_PASSWORD='replace-with-a-strong-password' \
+  -e GEMINI_API_KEY='replace-with-the-server-api-key' \
+  -e SUPABASE_URL='replace-with-the-project-url' \
+  -e SUPABASE_SERVICE_ROLE_KEY='replace-with-the-service-role-key' \
+  -e SUPABASE_ANON_KEY='replace-with-the-public-anon-key' \
+  -e APP_URL='https://your-domain.example' \
+  meimai
+```

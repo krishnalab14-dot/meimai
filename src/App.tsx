@@ -10,6 +10,7 @@ import { AdminGeneratePanel } from './components/AdminGeneratePanel';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { BookmarksModal } from './components/BookmarksModal';
 import { Footer } from './components/Footer';
+import { LegalPage } from './components/LegalPage';
 import { useArticleStore } from './store/useArticleStore';
 import { useAuthStore } from './store/useAuthStore';
 import { useThemeStore } from './store/useThemeStore';
@@ -113,13 +114,23 @@ export default function App() {
   }, [filteredArticles, currentPage]);
 
   const currentCategoryConfig = currentCategory !== 'all' ? CATEGORIES[currentCategory] : null;
+  const isPrivacyPage = location.pathname === '/privacy-policy';
+  const isTermsPage = location.pathname === '/terms-of-service';
+  const isLegalPage = isPrivacyPage || isTermsPage;
+
+  useEffect(() => {
+    if (isLegalPage) {
+      setSelectedArticle(null);
+      setShowAdminPanel(false);
+    }
+  }, [isLegalPage, setSelectedArticle, setShowAdminPanel]);
 
   return (
     <div className={`min-h-screen flex flex-col font-sans transition-colors duration-200 ${
       theme === 'dark' ? 'bg-[#181615] text-[#E7E5E4]' : theme === 'sepia' ? 'bg-[#F4EAD4] text-[#3D2D1D]' : 'bg-[#FAF8F5] text-stone-900'
     }`}>
       {/* Dynamic SEO Meta Tags for Homepage / Category View */}
-      {!selectedArticle && !showAdminPanel && <SEOHead category={currentCategoryConfig} />}
+      {!selectedArticle && !showAdminPanel && !isLegalPage && <SEOHead category={currentCategoryConfig} />}
 
       {/* Global Header (Public Only) */}
       {!showAdminPanel && <Header />}
@@ -127,7 +138,9 @@ export default function App() {
       {/* Main Content Area */}
       <main className="flex-1">
         {/* VIEW 1: ADMIN & AI GENERATE PANEL */}
-        {showAdminPanel ? (
+        {isLegalPage ? (
+          <LegalPage type={isPrivacyPage ? 'privacy' : 'terms'} />
+        ) : showAdminPanel ? (
           <AdminGeneratePanel />
         ) : selectedArticle ? (
           /* VIEW 2: SINGLE ARTICLE VIEW */

@@ -273,6 +273,8 @@ export const Footer: React.FC<FooterProps> = ({
           </p>
           <div className="flex items-center gap-4">
             <span>ஆராய்ச்சி & தமிழ் ஆவணக் களம்</span>
+            <a href="/privacy-policy" className="hover:text-stone-700 dark:hover:text-stone-200 transition-colors">தனியுரிமை</a>
+            <a href="/terms-of-service" className="hover:text-stone-700 dark:hover:text-stone-200 transition-colors">விதிமுறைகள்</a>
             <a
               href="/admin"
               id="footer-admin-link"

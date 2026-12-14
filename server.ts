@@ -47,7 +47,7 @@ import {
   initSupabaseSchema,
   isSupabaseConfigured,
 } from "./server/db";
-import { generateArticleMeta, generateCategoryMeta, generateDefaultMeta, injectTagsIntoHtml } from "./server/seo";
+import { generateArticleMeta, generateCategoryMeta, generateDefaultMeta, injectTagsIntoHtml, getBaseUrl } from "./server/seo";
 import { CATEGORIES } from "./src/data/categories";
 import { Article, CategoryId, ScheduledTopic, NewsletterSubscriber } from "./src/types";
 
@@ -299,6 +299,64 @@ function requireAdmin(req: express.Request, res: express.Response, next: express
 
 app.get("/api/health", (_req, res) => {
   res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
+});
+
+app.get("/robots.txt", (req, res) => {
+  const baseUrl = getBaseUrl(req);
+  res.type("text/plain").send(`User-agent: *\nAllow: /\n\nSitemap: ${baseUrl}/sitemap.xml\n`);
+});
+
+app.get("/sitemap.xml", async (req, res) => {
+  try {
+    const baseUrl = getBaseUrl(req);
+    const result = await fetchArticlesFromDb({
+      status: "published",
+      page: 1,
+      limit: 5000,
+    });
+
+    const escapeXml = (value: string) =>
+      value
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+
+    const staticUrls = [
+      { loc: `${baseUrl}/`, changefreq: "daily", priority: "1.0" },
+      ...Object.keys(CATEGORIES).map((categoryId) => ({
+        loc: `${baseUrl}/category/${categoryId}`,
+        changefreq: "weekly",
+        priority: "0.7",
+      })),
+      { loc: `${baseUrl}/privacy-policy`, changefreq: "yearly", priority: "0.3" },
+      { loc: `${baseUrl}/terms-of-service`, changefreq: "yearly", priority: "0.3" },
+    ];
+
+    const articleUrls = result.articles.map((article) => ({
+      loc: `${baseUrl}/article/${encodeURIComponent(article.slug || article.id)}`,
+      lastmod: article.published_date ? article.published_date.slice(0, 10) : undefined,
+      changefreq: "weekly",
+      priority: "0.8",
+    }));
+
+    const urls = [...staticUrls, ...articleUrls].map((entry: {
+      loc: string;
+      lastmod?: string;
+      changefreq: string;
+      priority: string;
+    }) => {
+      const lastmod = "lastmod" in entry && entry.lastmod
+        ? `\n    <lastmod>${escapeXml(entry.lastmod)}</lastmod>`
+        : "";
+      return `  <url>\n    <loc>${escapeXml(entry.loc)}</loc>${lastmod}\n    <changefreq>${entry.changefreq}</changefreq>\n    <priority>${entry.priority}</priority>\n  </url>`;
+    }).join("\n");
+
+    res.type("application/xml").send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`);
+  } catch (err) {
+    console.error("Sitemap generation error:", err);
+    res.status(500).type("text/plain").send("Unable to generate sitemap");
+  }
 });
 
 // Admin Auth Routes with Rate Limiter
@@ -905,7 +963,33 @@ async function handlePageRender(
     // Match /category/:id
     const categoryMatch = urlPath.match(/^\/category\/([a-zA-Z0-9_\-]+)/i);
 
-    if (articleMatch) {
+    if (urlPath === "/privacy-policy" || urlPath === "/terms-of-service") {
+      const isPrivacy = urlPath === "/privacy-policy";
+      const title = isPrivacy ? "தனியுரிமைக் கொள்கை | மெய்மை" : "சேவை விதிமுறைகள் | மெய்மை";
+      const description = isPrivacy
+        ? "மெய்மை தனியுரிமை, தகவல் சேகரிப்பு மற்றும் தரவு பாதுகாப்பு கொள்கை."
+        : "மெய்மை தளத்தைப் பயன்படுத்துவதற்கான விதிகள் மற்றும் பொறுப்புகள்.";
+      const baseUrl = getBaseUrl(req);
+      const pageUrl = `${baseUrl}${urlPath}`;
+      metaTagsHtml = `
+        <title>${title}</title>
+        <meta name="description" content="${description}">
+        <link rel="canonical" href="${pageUrl}">
+        <meta property="og:type" content="website">
+        <meta property="og:site_name" content="மெய்மை (Meimai)">
+        <meta property="og:title" content="${title}">
+        <meta property="og:description" content="${description}">
+        <meta property="og:url" content="${pageUrl}">
+        <meta property="og:image" content="${baseUrl}/og-image.png">
+        <meta name="twitter:card" content="summary_large_image">
+        <meta name="twitter:title" content="${title}">
+        <meta name="twitter:description" content="${description}">
+        <meta name="twitter:image" content="${baseUrl}/og-image.png">
+      `.trim();
+      crawlerFallbackHtml = isPrivacy
+        ? "<article><h1>தனியுரிமைக் கொள்கை</h1><p>மெய்மை மின்னஞ்சல் சந்தா மற்றும் தளப் பயன்பாட்டு தகவல்களைச் சேகரித்து தளத்தைப் பாதுகாத்தலுக்கும் அனுபவத்தை மேம்படுத்துவதற்கும் பயன்படுத்துகிறது.</p></article>"
+        : "<article><h1>சேவை விதிமுறைகள்</h1><p>மெய்மை தளத்தைப் பயன்படுத்துபவர்கள் சட்டப்பூர்வமாகவும் பொறுப்புடன் தகவல்களைப் பயன்படுத்த வேண்டும்.</p></article>";
+    } else if (articleMatch) {
       let slugOrId = articleMatch[1];
       try {
         slugOrId = decodeURIComponent(slugOrId);

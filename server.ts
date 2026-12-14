@@ -100,7 +100,7 @@ function checkStartupConfiguration() {
 checkStartupConfiguration();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT || 3000);
 
 app.set("trust proxy", 1);
 
@@ -296,6 +296,10 @@ function requireAdmin(req: express.Request, res: express.Response, next: express
     error: "அனுமதி மறுக்கப்பட்டது. தயவுசெய்து நிர்வாகியாக உள்நுழையவும் (Unauthorized. Admin login required)."
   });
 }
+
+app.get("/api/health", (_req, res) => {
+  res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
+});
 
 // Admin Auth Routes with Rate Limiter
 app.post("/api/admin/login", loginRateLimiter, async (req, res) => {

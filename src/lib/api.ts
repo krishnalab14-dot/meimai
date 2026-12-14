@@ -62,7 +62,6 @@ export interface GeneratedArticleResult {
 
 export interface AdminLoginResponse {
   success: boolean;
-  token?: string;
   message: string;
 }
 
@@ -84,36 +83,13 @@ export class ApiError extends Error {
 
 const ADMIN_TOKEN_KEY = 'meimai_admin_token_v1';
 
-export function getStoredAdminToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    return localStorage.getItem(ADMIN_TOKEN_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function saveStoredAdminToken(token: string | null): void {
-  if (typeof window === 'undefined') return;
-  try {
-    if (token) {
-      localStorage.setItem(ADMIN_TOKEN_KEY, token);
-    } else {
-      localStorage.removeItem(ADMIN_TOKEN_KEY);
-    }
-  } catch (err) {
-    console.error('Failed to save admin token:', err);
-  }
-}
-
+export function getStoredAdminToken(): string | null {\n  if (typeof window === 'undefined') return null;\n  try { localStorage.removeItem(ADMIN_TOKEN_KEY); } catch { /* storage may be unavailable */ }\n  return null;\n}\n\nexport function saveStoredAdminToken(_token: string | null): void {\n  if (typeof window === 'undefined') return;\n  try { localStorage.removeItem(ADMIN_TOKEN_KEY); } catch { /* storage may be unavailable */ }\n}\n
 /**
  * Core API Client with unified error interception and parsing
  */
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const token = getStoredAdminToken();
   const defaultHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...(token ? { 'Authorization': `Bearer ${token}`, 'x-admin-token': token } : {}),
     ...(options.headers as Record<string, string>),
   };
 
@@ -328,11 +304,7 @@ export async function generateArticleStreamApi(
   params: GenerateArticleParams,
   callbacks: GenerateStreamCallbacks = {}
 ): Promise<GeneratedArticleResult> {
-  const token = getStoredAdminToken();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(token ? { 'Authorization': `Bearer ${token}`, 'x-admin-token': token } : {}),
-  };
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
 
   const response = await fetch('/api/generate-article-stream', {
     method: 'POST',
@@ -451,9 +423,7 @@ export async function adminLogin(password: string): Promise<AdminLoginResponse> 
     method: 'POST',
     body: JSON.stringify({ password }),
   });
-  if (res?.success && res?.token) {
-    saveStoredAdminToken(res.token);
-  }
+  saveStoredAdminToken(null); // clear any legacy localStorage token
   return res;
 }
 

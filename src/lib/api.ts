@@ -625,15 +625,10 @@ export async function uploadAdminImageApi(
   blob: Blob,
   filename: string = 'cover.webp'
 ): Promise<UploadAdminImageResponse> {
-  const token = getStoredAdminToken();
   const formData = new FormData();
   formData.append('file', blob, filename);
 
   const headers: Record<string, string> = {};
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-    headers['x-admin-token'] = token;
-  }
 
   let response: Response;
   try {

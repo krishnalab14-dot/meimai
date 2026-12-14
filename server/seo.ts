@@ -3,8 +3,20 @@ import { Article, CategoryInfo } from "../src/types";
 
 const DEFAULT_TITLE = "மெய்மை | தமிழ் வரலாறு, மர்மங்கள் & அறிவியல் தளம்";
 const DEFAULT_DESCRIPTION = "தீர்க்கப்படாத மர்மங்கள், மறைக்கப்பட்ட வரலாறு, விண்வெளி & அறிவியல், ஆச்சரியமூட்டும் உண்மைகள் நிறைந்த தமிழ் தானியங்கி ஆய்விதழ்.";
-const DEFAULT_IMAGE = "https://images.unsplash.com/photo-1461360370896-922624d12aa1?auto=format&fit=crop&w=1200&h=630&q=80";
+const DEFAULT_IMAGE_PATH = "/og-image.png";
 const SITE_NAME = "மெய்மை (Meimai)";
+
+function isRealArticleThumbnail(url?: string | null): boolean {
+  const trimmed = (url || "").trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return false;
+    return parsed.hostname.toLowerCase() !== "images.unsplash.com";
+  } catch {
+    return false;
+  }
+}
 
 function escapeHtml(str: string): string {
   return str
@@ -23,10 +35,13 @@ export function getBaseUrl(req: express.Request): string {
 
 export function generateArticleMeta(article: Article, req: express.Request) {
   const baseUrl = getBaseUrl(req);
+  const defaultOgImage = `${baseUrl}${DEFAULT_IMAGE_PATH}`;
+  const publisherLogoUrl = `${baseUrl}/apple-touch-icon.png`;
   const articleUrl = `${baseUrl}/article/${article.slug || article.id}`;
   const title = escapeHtml(`${article.title} - மெய்மை`);
   const description = escapeHtml(article.excerpt || DEFAULT_DESCRIPTION);
-  const imageUrl = escapeHtml(article.thumbnail || DEFAULT_IMAGE);
+  const resolvedImage = isRealArticleThumbnail(article.thumbnail) ? article.thumbnail : defaultOgImage;
+  const imageUrl = escapeHtml(resolvedImage);
   const authorName = escapeHtml(article.author?.name || "மெய்மை ஆசிரியர் குழு");
   const authorRole = escapeHtml(article.author?.role || "ஆராய்ச்சியாளர்");
   const categoryName = escapeHtml(article.categoryName || "பொது");
@@ -40,7 +55,7 @@ export function generateArticleMeta(article: Article, req: express.Request) {
     "@type": "BlogPosting",
     "headline": article.title,
     "description": article.excerpt,
-    "image": [article.thumbnail || DEFAULT_IMAGE],
+    "image": [resolvedImage],
     "datePublished": article.published_date,
     "dateModified": article.published_date,
     "mainEntityOfPage": {
@@ -57,7 +72,7 @@ export function generateArticleMeta(article: Article, req: express.Request) {
       "name": SITE_NAME,
       "logo": {
         "@type": "ImageObject",
-        "url": DEFAULT_IMAGE
+        "url": publisherLogoUrl
       }
     },
     "inLanguage": "ta",
@@ -140,7 +155,7 @@ export function generateCategoryMeta(category: CategoryInfo, req: express.Reques
   const categoryUrl = `${baseUrl}/category/${category.id}`;
   const title = escapeHtml(`${category.name} (${category.englishName}) - கட்டுரைகள் | மெய்மை`);
   const description = escapeHtml(category.description || DEFAULT_DESCRIPTION);
-  const imageUrl = escapeHtml(DEFAULT_IMAGE);
+  const imageUrl = escapeHtml(`${baseUrl}${DEFAULT_IMAGE_PATH}`);
 
   const structuredData = {
     "@context": "https://schema.org",
@@ -192,7 +207,7 @@ export function generateDefaultMeta(req: express.Request) {
   const baseUrl = getBaseUrl(req);
   const title = escapeHtml(DEFAULT_TITLE);
   const description = escapeHtml(DEFAULT_DESCRIPTION);
-  const imageUrl = escapeHtml(DEFAULT_IMAGE);
+  const imageUrl = escapeHtml(`${baseUrl}${DEFAULT_IMAGE_PATH}`);
 
   const structuredData = {
     "@context": "https://schema.org",
@@ -248,9 +263,11 @@ export function injectTagsIntoHtml(
 ): string {
   let html = templateHtml;
 
-  // Remove existing static title and description tags to avoid duplicates
+  // Remove existing static title, description, canonical, OpenGraph, and Twitter tags to avoid duplicates
   html = html.replace(/<title>.*?<\/title>/gi, "");
   html = html.replace(/<meta\s+name=["']description["'][^>]*>/gi, "");
+  html = html.replace(/<meta\s+property=["']og:[^"']+["'][^>]*>/gi, "");
+  html = html.replace(/<meta\s+name=["']twitter:[^"']+["'][^>]*>/gi, "");
   html = html.replace(/<link\s+rel=["']canonical["'][^>]*>/gi, "");
 
   // Insert our rich meta tags inside <head>

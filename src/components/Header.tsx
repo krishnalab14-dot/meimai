@@ -7,17 +7,16 @@ import {
   X, 
   Sun, 
   Moon, 
-  BookOpen,
   HelpCircle,
   Landmark,
   Compass,
-  Zap,
-  ShieldCheck
+  Zap
 } from 'lucide-react';
 import { CategoryId } from '../types';
 import { CATEGORIES } from '../data/categories';
 import { useArticleStore } from '../store/useArticleStore';
 import { useThemeStore } from '../store/useThemeStore';
+import { MeimaiLogo } from './MeimaiLogo';
 
 interface HeaderProps {
   onNavigate?: (path: string) => void;
@@ -81,16 +80,6 @@ export const Header: React.FC<HeaderProps> = ({ onNavigate }) => {
       navigate(targetPath);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handleGoToAdmin = () => {
-    setMobileMenuOpen(false);
-    setShowSearchInput(false);
-    if (onNavigate) {
-      onNavigate('/admin');
-    } else {
-      navigate('/admin');
-    }
   };
 
   const navItems: { id: CategoryId; name: string; icon: React.ReactNode; color: string }[] = [
@@ -163,12 +152,11 @@ export const Header: React.FC<HeaderProps> = ({ onNavigate }) => {
         {/* Brand Logo */}
         <div 
           onClick={handleGoHome}
+          onContextMenu={(e) => e.preventDefault()}
           id="brand-logo-btn"
-          className="flex items-center gap-3 cursor-pointer group select-none"
+          className="flex items-center gap-3 cursor-pointer group select-none [user-select:none] [-webkit-user-select:none] [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent] touch-manipulation"
         >
-          <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-amber-600 via-amber-700 to-stone-900 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform duration-200">
-            <BookOpen className="w-5 h-5" />
-          </div>
+          <MeimaiLogo className="w-10 h-10 shadow-sm group-hover:scale-105 transition-transform duration-200 shrink-0" />
           <div>
             <div className="flex items-baseline gap-2">
               <span className="text-2xl font-bold tracking-tight font-serif text-stone-900 dark:text-stone-100">
@@ -208,18 +196,7 @@ export const Header: React.FC<HeaderProps> = ({ onNavigate }) => {
         </div>
 
         {/* Actions */}
-        <div className="flex items-center gap-2">
-          {/* Temporary Admin shortcut button */}
-          <button
-            onClick={handleGoToAdmin}
-            id="header-admin-btn"
-            aria-label="Admin Dashboard"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition cursor-pointer shrink-0"
-          >
-            <ShieldCheck className="w-4 h-4" />
-            <span>Admin</span>
-          </button>
-
+        <div className="flex items-center gap-2.5">
           {/* Mobile search toggle */}
           <button
             onClick={() => setShowSearchInput(!showSearchInput)}

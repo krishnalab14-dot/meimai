@@ -9,8 +9,16 @@ import dotenv from "dotenv";
 import {
   handleGenerateArticle,
   handleGenerateArticleStream,
-  pickRandomImage,
 } from "./server/api/generate";
+import {
+  uploadImageMiddleware,
+  handleUploadImage,
+  handleValidateImageUrl,
+  validateImageUrl,
+  isOwnArticleImageUrl,
+  isStockUnsplashUrl,
+  deleteArticleImageFromBucket,
+} from "./server/api/images";
 import {
   fetchArticlesFromDb,
   fetchArticleByIdOrSlug,
@@ -45,20 +53,44 @@ import { Article, CategoryId, ScheduledTopic, NewsletterSubscriber } from "./src
 
 dotenv.config();
 
-// Safe configuration fallbacks
-const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || "meimai-tamil-blog-session-secret-fallback-key-2026";
-const DEFAULT_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD?.trim() || "admin123";
+const IS_PRODUCTION = process.env.NODE_ENV === "production";
+const ENV_SESSION_SECRET = process.env.SESSION_SECRET?.trim() || "";
+const ENV_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD?.trim() || "";
+const ADMIN_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+// Never use a hardcoded fallback secret.
+// In development, generate a random per-startup secret when SESSION_SECRET is unset.
+// In production, require SESSION_SECRET from the environment; the ephemeral value only keeps express-session from crashing while /api/admin/login returns 503.
+const SESSION_SECRET = ENV_SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+
+function getAdminAuthConfigError(): string | null {
+  if (IS_PRODUCTION && (!ENV_SESSION_SECRET || !ENV_ADMIN_PASSWORD)) {
+    return "நிர்வாக உள்நுழைவு சேவை தற்போது கிடைக்கவில்லை. சேவையக பாதுகாப்பு அமைப்புகள் (SESSION_SECRET, ADMIN_PASSWORD) கட்டமைக்கப்படவில்லை.";
+  }
+  if (!IS_PRODUCTION && !ENV_ADMIN_PASSWORD) {
+    return "நிர்வாக உள்நுழைவு முடக்கப்பட்டுள்ளது. ADMIN_PASSWORD சூழல் மாறி அமைக்கப்படவில்லை.";
+  }
+  return null;
+}
 
 /**
  * Validates configuration keys and logs helpful diagnostics at startup.
  * Does not throw fatal errors to prevent crashing the server during container boots.
  */
 function checkStartupConfiguration() {
-  if (!process.env.SESSION_SECRET?.trim()) {
-    console.warn("[Notice] SESSION_SECRET is not set. Using secure fallback for local development.");
-  }
-  if (!process.env.ADMIN_PASSWORD?.trim()) {
-    console.warn("[Notice] ADMIN_PASSWORD is not set. Using default admin password ('admin123'). Set ADMIN_PASSWORD in environment secrets for production.");
+  if (IS_PRODUCTION) {
+    if (!ENV_SESSION_SECRET || !ENV_ADMIN_PASSWORD) {
+      console.error(
+        "[Security Error] Production environment requires both SESSION_SECRET and ADMIN_PASSWORD to be set. /api/admin/login will return 503."
+      );
+    }
+  } else {
+    if (!ENV_SESSION_SECRET) {
+      console.warn("[Notice] SESSION_SECRET is not set. Generated a random secret for this development server run.");
+    }
+    if (!ENV_ADMIN_PASSWORD) {
+      console.error("[Security Notice] ADMIN_PASSWORD is not set. Admin login is disabled until ADMIN_PASSWORD is configured.");
+    }
   }
   if (!process.env.GEMINI_API_KEY?.trim()) {
     console.warn("[Notice] GEMINI_API_KEY is not configured. AI auto-writing endpoints will require GEMINI_API_KEY in Secrets.");
@@ -123,6 +155,26 @@ const interactionRateLimiter = rateLimit({
   }
 });
 
+const uploadImageRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 20, // Max 20 image uploads per IP per 15 minutes
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: "அதிக படப் பதிவேற்ற முயற்சிகள் மேற்கொள்ளப்பட்டுள்ளன. சிறிது நேரம் கழித்து முயற்சிக்கவும்."
+  }
+});
+
+const validateImageRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 60, // Max 60 URL checks per IP per 15 minutes
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: "அதிக முறை பட இணைப்பு சரிபார்க்கப்பட்டது. சிறிது நேரம் கழித்து முயற்சிக்கவும்."
+  }
+});
+
 // Express Session configuration
 app.use(
   session({
@@ -132,57 +184,97 @@ app.use(
     cookie: {
       httpOnly: true,
       sameSite: "lax",
-      secure: false,
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+      secure: IS_PRODUCTION,
+      maxAge: ADMIN_TOKEN_TTL_MS, // 7 days
     },
   })
 );
 
-// Constant-time password comparison to prevent timing attacks
-async function verifyAdminPasswordAsync(inputPassword: string): Promise<boolean> {
-  try {
-    const customPassword = await getSiteSetting("custom_admin_password", "");
-    const configuredPassword = customPassword || process.env.ADMIN_PASSWORD?.trim() || DEFAULT_ADMIN_PASSWORD;
-    const inputBuffer = Buffer.from(inputPassword);
-    const targetBuffer = Buffer.from(configuredPassword);
+// Salted scrypt password hashing & constant-time verification
+const SCRYPT_KEYLEN = 64;
+const SCRYPT_PREFIX = "scrypt$";
 
-    if (inputBuffer.length !== targetBuffer.length) {
-      crypto.timingSafeEqual(targetBuffer, targetBuffer);
+function scryptAsync(password: string, salt: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, SCRYPT_KEYLEN, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
+}
+
+async function hashAdminPassword(password: string): Promise<string> {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derivedKey = await scryptAsync(password, salt);
+  return `${SCRYPT_PREFIX}${salt}$${derivedKey.toString("hex")}`;
+}
+
+async function verifyScryptPassword(inputPassword: string, storedHash: string): Promise<boolean> {
+  const parts = storedHash.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") {
+    return false;
+  }
+  const [, salt, keyHex] = parts;
+  if (!salt || !keyHex || keyHex.length !== SCRYPT_KEYLEN * 2 || !/^[0-9a-f]+$/i.test(keyHex)) {
+    return false;
+  }
+  const storedKeyBuf = Buffer.from(keyHex, "hex");
+  const derivedKeyBuf = await scryptAsync(inputPassword, salt);
+  if (storedKeyBuf.length !== derivedKeyBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(derivedKeyBuf, storedKeyBuf);
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const digestA = crypto.createHash("sha256").update(a).digest();
+  const digestB = crypto.createHash("sha256").update(b).digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
+async function verifyAdminPasswordAsync(inputPassword: string): Promise<boolean> {
+  if (getAdminAuthConfigError()) {
+    return false;
+  }
+  try {
+    const customPassword = (await getSiteSetting("custom_admin_password", "")).trim();
+    if (customPassword) {
+      if (customPassword.startsWith(SCRYPT_PREFIX)) {
+        return await verifyScryptPassword(inputPassword, customPassword);
+      }
+      // Migrate any legacy plain-text custom password to a salted scrypt hash upon successful verification
+      if (timingSafeStringEqual(inputPassword, customPassword)) {
+        const migratedHash = await hashAdminPassword(inputPassword);
+        await setSiteSetting("custom_admin_password", migratedHash);
+        return true;
+      }
       return false;
     }
 
-    return crypto.timingSafeEqual(inputBuffer, targetBuffer);
+    if (!ENV_ADMIN_PASSWORD) {
+      return false;
+    }
+    return timingSafeStringEqual(inputPassword, ENV_ADMIN_PASSWORD);
   } catch (err) {
     console.error("Password verification error:", err);
     return false;
   }
 }
 
-function verifyAdminPassword(inputPassword: string): boolean {
-  const configuredPassword = process.env.ADMIN_PASSWORD?.trim() || DEFAULT_ADMIN_PASSWORD;
-  const inputBuffer = Buffer.from(inputPassword);
-  const targetBuffer = Buffer.from(configuredPassword);
-
-  if (inputBuffer.length !== targetBuffer.length) {
-    crypto.timingSafeEqual(targetBuffer, targetBuffer);
-    return false;
-  }
-
-  return crypto.timingSafeEqual(inputBuffer, targetBuffer);
-}
-
-// Generate signed admin authentication token (resilient against iframe cookie blocking)
+// Generate signed, expiring admin authentication token (7-day expiry)
 function createAdminToken(): string {
+  const now = Date.now();
   const payload = {
     isAdmin: true,
-    issuedAt: Date.now(),
+    issuedAt: now,
+    exp: now + ADMIN_TOKEN_TTL_MS,
   };
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const signature = crypto.createHmac("sha256", SESSION_SECRET).update(payloadB64).digest("base64url");
   return `${payloadB64}.${signature}`;
 }
 
-// Verify signed admin authentication token
+// Verify signed admin authentication token and enforce expiration
 function verifyAdminToken(token: string): boolean {
   if (!token || typeof token !== "string") return false;
   const parts = token.split(".");
@@ -198,7 +290,10 @@ function verifyAdminToken(token: string): boolean {
 
   try {
     const payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf-8"));
-    return payload?.isAdmin === true;
+    if (payload?.isAdmin !== true) return false;
+    if (typeof payload?.exp !== "number" || !Number.isFinite(payload.exp)) return false;
+    if (Date.now() > payload.exp) return false;
+    return true;
   } catch {
     return false;
   }
@@ -206,6 +301,10 @@ function verifyAdminToken(token: string): boolean {
 
 // Helper to check if the current request belongs to an authenticated admin
 function isAdminRequest(req: express.Request): boolean {
+  if (getAdminAuthConfigError()) {
+    return false;
+  }
+
   if ((req.session as any)?.isAdmin) {
     return true;
   }
@@ -231,6 +330,12 @@ function requireAdmin(req: express.Request, res: express.Response, next: express
 // Admin Auth Routes with Rate Limiter
 app.post("/api/admin/login", loginRateLimiter, async (req, res) => {
   try {
+    const configError = getAdminAuthConfigError();
+    if (configError) {
+      console.error("[Security Error] Rejected /api/admin/login because required admin authentication environment variables are missing.");
+      return res.status(503).json({ error: configError });
+    }
+
     const { password } = req.body;
     if (!password || typeof password !== "string") {
       return res.status(400).json({ error: "தயவுசெய்து கடவுச்சொல்லை உள்ளிடவும் (Password is required)." });
@@ -260,19 +365,17 @@ app.post("/api/admin/logout", (req, res) => {
       console.error("Logout error:", err);
       return res.status(500).json({ error: "வெளியேறுவதில் பிழை ஏற்பட்டது." });
     }
-    res.clearCookie("connect.sid");
+    res.clearCookie("connect.sid", {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: IS_PRODUCTION,
+    });
     return res.json({ success: true, message: "வெற்றிகரமாக வெளியேறியுள்ளீர்கள்." });
   });
 });
 
 app.get("/api/admin/session", (req, res) => {
-  const sessionIsAdmin = !!(req.session as any)?.isAdmin;
-  const authHeader = req.headers.authorization;
-  const bearerToken = authHeader && authHeader.startsWith("Bearer ") ? authHeader.substring(7) : null;
-  const customHeaderToken = (req.headers["x-admin-token"] as string) || bearerToken;
-  const tokenIsAdmin = !!(customHeaderToken && verifyAdminToken(customHeaderToken));
-
-  const isAdmin = sessionIsAdmin || tokenIsAdmin;
+  const isAdmin = isAdminRequest(req);
   res.json({ isAdmin });
 });
 
@@ -280,14 +383,18 @@ app.get("/api/admin/session", (req, res) => {
 app.post("/api/admin/change-password", requireAdmin, async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body;
-    if (!newPassword || newPassword.length < 4) {
+    if (!currentPassword || typeof currentPassword !== "string") {
+      return res.status(400).json({ error: "தற்போதைய கடவுச்சொல்லை உள்ளிடவும்." });
+    }
+    if (!newPassword || typeof newPassword !== "string" || newPassword.length < 4) {
       return res.status(400).json({ error: "புதிய கடவுச்சொல் குறைந்தது 4 எழுத்துக்கள் இருக்க வேண்டும்." });
     }
     const isValid = await verifyAdminPasswordAsync(currentPassword);
     if (!isValid) {
       return res.status(401).json({ error: "தற்போதைய கடவுச்சொல் தவறானது." });
     }
-    await setSiteSetting("custom_admin_password", newPassword);
+    const hashedPassword = await hashAdminPassword(newPassword);
+    await setSiteSetting("custom_admin_password", hashedPassword);
     res.json({ success: true, message: "நிர்வாகி கடவுச்சொல் வெற்றிகரமாக மாற்றப்பட்டது." });
   } catch (err: any) {
     console.error("Change password error:", err);
@@ -320,6 +427,9 @@ app.put("/api/admin/settings", requireAdmin, async (req, res) => {
   try {
     const settings = req.body;
     for (const [key, value] of Object.entries(settings)) {
+      if (key === "custom_admin_password") {
+        continue;
+      }
       if (typeof value === "string" || typeof value === "number") {
         await setSiteSetting(key, String(value));
       }
@@ -335,6 +445,10 @@ app.put("/api/admin/settings", requireAdmin, async (req, res) => {
 app.post("/api/generate-article", requireAdmin, generateArticleRateLimiter, handleGenerateArticle);
 app.post("/api/generate", requireAdmin, generateArticleRateLimiter, handleGenerateArticle);
 app.post("/api/generate-article-stream", requireAdmin, generateArticleRateLimiter, handleGenerateArticleStream);
+
+// Admin Cover Image Upload & URL Validation Endpoints (implemented in server/api/images.ts)
+app.post("/api/admin/upload-image", requireAdmin, uploadImageRateLimiter, uploadImageMiddleware, handleUploadImage);
+app.post("/api/admin/validate-image-url", requireAdmin, validateImageRateLimiter, handleValidateImageUrl);
 
 // REST Endpoints for Articles (Supabase / Memory Database)
 
@@ -397,6 +511,19 @@ app.post("/api/articles", requireAdmin, async (req, res) => {
       return res.status(400).json({ error: "Title, category, and content are required." });
     }
 
+    const rawThumbnail = typeof body.thumbnail === "string" ? body.thumbnail.trim() : "";
+    if (rawThumbnail && !isOwnArticleImageUrl(rawThumbnail) && !isStockUnsplashUrl(rawThumbnail)) {
+      const check = await validateImageUrl(rawThumbnail);
+      if (!check.ok) {
+        return res.status(400).json({ error: check.error || "பட இணைப்பு செல்லுபடியாகவில்லை." });
+      }
+    }
+
+    const rawCredit =
+      typeof body.thumbnail_credit === "string" && body.thumbnail_credit.trim()
+        ? body.thumbnail_credit.trim().slice(0, 300)
+        : null;
+
     const id = body.id || `art-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
     const slug = body.slug || id;
 
@@ -416,7 +543,8 @@ app.post("/api/articles", requireAdmin, async (req, res) => {
       excerpt: body.excerpt || body.content_markdown.substring(0, 160).replace(/[#*`]/g, "") + "...",
       content_markdown: body.content_markdown,
       tags: Array.isArray(body.tags) ? body.tags : ["தமிழ்", "ஆராய்ச்சி"],
-      thumbnail: body.thumbnail || pickRandomImage(body.category),
+      thumbnail: rawThumbnail,
+      thumbnail_credit: rawCredit,
       published_date: body.published_date || new Date().toISOString().split("T")[0],
       reading_time: Number(body.reading_time) || 5,
       views: Number(body.views) || 0,
@@ -426,7 +554,7 @@ app.post("/api/articles", requireAdmin, async (req, res) => {
       author: body.author || {
         name: "மெய்மை ஆசிரியர் குழு",
         role: "ஆராய்ச்சியாளர் & கட்டுரையாளர்",
-        avatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80",
+        avatar: "",
       },
     };
 
@@ -442,7 +570,36 @@ app.post("/api/articles", requireAdmin, async (req, res) => {
 app.put("/api/articles/:id", requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
-    const body = req.body;
+    const body = { ...req.body };
+
+    const existing = await fetchArticleByIdOrSlug(id);
+    if (!existing) {
+      return res.status(404).json({ error: "கட்டுரை கிடைக்கவில்லை (Article not found)." });
+    }
+
+    if (body.thumbnail !== undefined) {
+      const nextThumbnail = typeof body.thumbnail === "string" ? body.thumbnail.trim() : "";
+      body.thumbnail = nextThumbnail;
+
+      if (
+        nextThumbnail &&
+        nextThumbnail !== (existing.thumbnail || "").trim() &&
+        !isOwnArticleImageUrl(nextThumbnail) &&
+        !isStockUnsplashUrl(nextThumbnail)
+      ) {
+        const check = await validateImageUrl(nextThumbnail);
+        if (!check.ok) {
+          return res.status(400).json({ error: check.error || "பட இணைப்பு செல்லுபடியாகவில்லை." });
+        }
+      }
+    }
+
+    if (body.thumbnail_credit !== undefined) {
+      body.thumbnail_credit =
+        typeof body.thumbnail_credit === "string" && body.thumbnail_credit.trim()
+          ? body.thumbnail_credit.trim().slice(0, 300)
+          : null;
+    }
 
     const updatedArticle = await updateArticleInDb(id, body);
     if (!updatedArticle) {
@@ -460,9 +617,15 @@ app.put("/api/articles/:id", requireAdmin, async (req, res) => {
 app.delete("/api/articles/:id", requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
+    const existing = await fetchArticleByIdOrSlug(id);
     const success = await deleteArticleFromDb(id);
     if (!success) {
       return res.status(404).json({ error: "கட்டுரை கிடைக்கவில்லை (Article not found)." });
+    }
+
+    // Best-effort cleanup of uploaded cover image in Supabase Storage (ignores failures)
+    if (existing?.thumbnail) {
+      await deleteArticleImageFromBucket(existing.thumbnail);
     }
 
     res.json({ success: true, id, message: "கட்டுரை வெற்றிகரமாக நீக்கப்பட்டது." });

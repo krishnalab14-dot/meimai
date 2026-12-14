@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BookOpen, Send, ArrowUp, Mail, CheckCircle2, RefreshCw, Users, AlertCircle } from 'lucide-react';
+import { Send, ArrowUp, Mail, CheckCircle2, RefreshCw, Users, AlertCircle } from 'lucide-react';
 import { CategoryId } from '../types';
 import { CATEGORY_LIST } from '../data/categories';
 import { fetchNewsletterCountApi, subscribeNewsletterApi } from '../lib/api';
 import { useArticleStore } from '../store/useArticleStore';
+import { MeimaiLogo } from './MeimaiLogo';
 
 interface FooterProps {
   onNavigate?: (path: string) => void;
@@ -27,6 +28,14 @@ export const Footer: React.FC<FooterProps> = ({
   // Hidden Easter Egg click tracker (5 clicks within 3 seconds navigates to /admin)
   const secretClicksRef = useRef<number[]>([]);
 
+  const handleGoToAdmin = () => {
+    if (onNavigate) {
+      onNavigate('/admin');
+    } else {
+      navigate('/admin');
+    }
+  };
+
   const handleSecretClick = () => {
     const now = Date.now();
     const recent = [...secretClicksRef.current.filter((time) => now - time < 3000), now];
@@ -34,11 +43,7 @@ export const Footer: React.FC<FooterProps> = ({
 
     if (recent.length >= 5) {
       secretClicksRef.current = [];
-      if (onNavigate) {
-        onNavigate('/admin');
-      } else {
-        navigate('/admin');
-      }
+      handleGoToAdmin();
     }
   };
 
@@ -114,11 +119,10 @@ export const Footer: React.FC<FooterProps> = ({
           <div className="lg:col-span-2 space-y-4">
             <div 
               onClick={handleSecretClick}
-              className="flex items-center gap-3 cursor-pointer select-none"
+              onContextMenu={(e) => e.preventDefault()}
+              className="flex items-center gap-3 cursor-pointer select-none [user-select:none] [-webkit-user-select:none] [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent] touch-manipulation"
             >
-              <div className="w-9 h-9 rounded-lg bg-amber-700 text-white flex items-center justify-center font-bold shadow-xs">
-                <BookOpen className="w-5 h-5" />
-              </div>
+              <MeimaiLogo className="w-9 h-9 shadow-xs shrink-0" />
               <span className="text-2xl font-bold font-serif text-stone-900 dark:text-stone-100">
                 மெய்மை
               </span>
@@ -262,12 +266,24 @@ export const Footer: React.FC<FooterProps> = ({
           <p 
             id="footer-copyright-text" 
             onClick={handleSecretClick}
-            className="select-none cursor-default"
+            onContextMenu={(e) => e.preventDefault()}
+            className="select-none [user-select:none] [-webkit-user-select:none] [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent] touch-manipulation cursor-default"
           >
             © {new Date().getFullYear()} மெய்மை (Meimai) • அனைத்து உரிமைகளும் பாதுகாக்கப்பட்டவை.
           </p>
           <div className="flex items-center gap-4">
             <span>ஆராய்ச்சி & தமிழ் ஆவணக் களம்</span>
+            <a
+              href="/admin"
+              id="footer-admin-link"
+              onClick={(e) => {
+                e.preventDefault();
+                handleGoToAdmin();
+              }}
+              className="text-[11px] text-stone-400/80 dark:text-stone-600 hover:text-stone-600 dark:hover:text-stone-400 transition-colors cursor-pointer"
+            >
+              நிர்வாகி
+            </a>
             <button
               onClick={scrollToTop}
               id="scroll-to-top-btn"

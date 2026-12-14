@@ -40,6 +40,7 @@ import {
   GeneratedArticleSource
 } from '../../lib/api';
 import { OptimizedImage } from '../OptimizedImage';
+import { CoverImagePicker } from './CoverImagePicker';
 
 interface AIStudioTabProps {
   onArticleCreated?: (article: Article) => void;
@@ -52,6 +53,7 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
   const [category, setCategory] = useState<CategoryId>('hidden-history');
   const [topic, setTopic] = useState('');
   const [customInstructions, setCustomInstructions] = useState('');
+  const [forceRewriteDraft, setForceRewriteDraft] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamStatus, setStreamStatus] = useState<string>('');
@@ -64,6 +66,8 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
   const [generatedMarkdown, setGeneratedMarkdown] = useState('');
   const [generatedTags, setGeneratedTags] = useState<string[]>([]);
   const [generatedThumbnail, setGeneratedThumbnail] = useState('');
+  const [generatedThumbnailCredit, setGeneratedThumbnailCredit] = useState('');
+  const [isCoverBusy, setIsCoverBusy] = useState(false);
   const [generatedSources, setGeneratedSources] = useState<GeneratedArticleSource[]>([]);
   const [generatedUncertainClaims, setGeneratedUncertainClaims] = useState<string[]>([]);
   const [readingTime, setReadingTime] = useState<number>(5);
@@ -79,6 +83,7 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
   const [isBatchRunning, setIsBatchRunning] = useState(false);
   const [batchProgressMsg, setBatchProgressMsg] = useState('');
   const [batchSummaryMsg, setBatchSummaryMsg] = useState<string | null>(null);
+  const [batchQuotaMsg, setBatchQuotaMsg] = useState<string | null>(null);
 
   // Load scheduled topics from DB on mount
   useEffect(() => {
@@ -141,6 +146,7 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
     setGeneratedMarkdown('');
     setGeneratedTags([]);
     setGeneratedThumbnail('');
+    setGeneratedThumbnailCredit('');
     setGeneratedSources([]);
     setGeneratedUncertainClaims([]);
     setHasGeneratedContent(false);
@@ -152,6 +158,7 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
           topic: topic.trim(),
           category,
           customInstructions: customInstructions.trim() || undefined,
+          force: forceRewriteDraft,
         },
         {
           onStart: (msg) => {
@@ -166,7 +173,8 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
             setGeneratedExcerpt(finalArticle.excerpt);
             setGeneratedMarkdown(finalArticle.content_markdown || finalArticle.content || '');
             setGeneratedTags(Array.isArray(finalArticle.tags) ? finalArticle.tags : []);
-            setGeneratedThumbnail(finalArticle.suggestedThumbnail || '');
+            setGeneratedThumbnail('');
+            setGeneratedThumbnailCredit('');
             setGeneratedSources(Array.isArray(finalArticle.sources) ? finalArticle.sources : []);
             setGeneratedUncertainClaims(
               Array.isArray(finalArticle.uncertain_claims) ? finalArticle.uncertain_claims : []
@@ -218,7 +226,8 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
       excerpt: generatedExcerpt.trim(),
       content_markdown: generatedMarkdown,
       tags: generatedTags.length > 0 ? generatedTags : ['தமிழ்', 'ஆராய்ச்சி'],
-      thumbnail: generatedThumbnail,
+      thumbnail: generatedThumbnail.trim(),
+      thumbnail_credit: generatedThumbnailCredit.trim() || null,
       published_date: new Date().toISOString().split('T')[0],
       reading_time: readingTime,
       views: asDraft ? 0 : 1,
@@ -228,7 +237,7 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
       author: {
         name: 'மெய்மை ஆசிரியர் குழு',
         role: 'ஆராய்ச்சியாளர் & கட்டுரையாளர்',
-        avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80',
+        avatar: '',
       },
     };
 
@@ -286,15 +295,29 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
     }
   };
 
-  // Batch Generation Run (saves as drafts for editorial review)
+  // Batch Generation Run (saves as drafts for editorial review, 15s pacing, re-queues on 429 quota)
   const handleRunBatch = async () => {
     const queued = scheduledTopics.filter(t => t.status === 'queued');
     if (queued.length === 0 || isBatchRunning) return;
 
     setIsBatchRunning(true);
     setBatchSummaryMsg(null);
+    setBatchQuotaMsg(null);
     let savedDraftsCount = 0;
     let failedCount = 0;
+    let stoppedByQuota = false;
+
+    const isQuotaError = (err: any): boolean => {
+      if (err instanceof ApiError && err.status === 429) return true;
+      if (Number(err?.status) === 429) return true;
+      const msg = String(err?.message || '').toLowerCase();
+      return (
+        msg.includes('429') ||
+        msg.includes('quota') ||
+        msg.includes('resource_exhausted') ||
+        msg.includes('பயன்பாட்டு வரம்பு')
+      );
+    };
 
     for (let i = 0; i < queued.length; i++) {
       const item = queued[i];
@@ -316,7 +339,7 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
           excerpt: result.excerpt,
           content_markdown: result.content_markdown,
           tags: result.tags,
-          thumbnail: result.suggestedThumbnail || 'https://images.unsplash.com/photo-1461360370896-922624d12aa1?auto=format&fit=crop&w=800&q=80',
+          thumbnail: result.suggestedThumbnail || '',
           published_date: new Date().toISOString().split('T')[0],
           reading_time: result.reading_time || 5,
           status: 'draft',
@@ -327,10 +350,30 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
         await saveScheduledTopicApi({ ...item, status: 'completed', articleId: created.id });
       } catch (err: any) {
         console.error('Batch error on item:', item.topic, err);
+        if (isQuotaError(err)) {
+          stoppedByQuota = true;
+          // Revert current item and all remaining items back to 'queued' (not 'failed')
+          for (let j = i; j < queued.length; j++) {
+            await saveScheduledTopicApi({ ...queued[j], status: 'queued', error: undefined });
+          }
+          await loadScheduledTopics();
+          setBatchQuotaMsg(
+            'Gemini AI பயன்பாட்டு வரம்பு (Quota) நிறைவடைந்துவிட்டது. தற்போதைய மற்றும் மீதமுள்ள தலைப்புகள் மீண்டும் வரிசையில் (Queued) வைக்கப்பட்டுள்ளன. சிறிது நேரம் கழித்து மீண்டும் முயற்சிக்கவும்.'
+          );
+          break;
+        }
         failedCount++;
         await saveScheduledTopicApi({ ...item, status: 'failed', error: err?.message || 'பிழை' });
       }
       await loadScheduledTopics();
+
+      // Wait 15 seconds between items to respect free-tier rate limits
+      if (i < queued.length - 1) {
+        setBatchProgressMsg(
+          `அடுத்த தலைப்புக்கு முன் 15 வினாடிகள் காத்திருக்கிறது (${i + 1}/${queued.length})...`
+        );
+        await new Promise((resolve) => setTimeout(resolve, 15000));
+      }
     }
 
     await Promise.all([fetchAdminArticles(false), fetchArticles(false)]);
@@ -345,7 +388,7 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
       setBatchSummaryMsg(
         `${savedDraftsCount} கட்டுரைகள் பரிசீலனைக்காக வரைவுகளாக (Drafts) சேமிக்கப்பட்டன. கட்டுரை மேலாளரில் சரிபார்த்து வெளியிடலாம்.`
       );
-    } else if (failedCount > 0) {
+    } else if (failedCount > 0 && !stoppedByQuota) {
       setBatchSummaryMsg(`${failedCount} தலைப்புகளுக்கான வரைவு உருவாக்கம் தோல்வியடைந்தது.`);
     }
   };
@@ -440,6 +483,17 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
                 </div>
               </div>
 
+              {/* Force rewrite existing draft checkbox */}
+              <label className="flex items-center gap-2 text-xs text-stone-700 dark:text-stone-300 cursor-pointer select-none pt-1">
+                <input
+                  type="checkbox"
+                  checked={forceRewriteDraft}
+                  onChange={(e) => setForceRewriteDraft(e.target.checked)}
+                  className="rounded border-stone-300 dark:border-stone-600 text-amber-600 focus:ring-amber-500"
+                />
+                <span>ஏற்கனவே உள்ள வரைவை மீண்டும் எழுது</span>
+              </label>
+
               {/* Generate Button */}
               <button
                 type="submit"
@@ -500,6 +554,13 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
               <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 rounded-xl text-xs flex items-center gap-2">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span>{batchSummaryMsg}</span>
+              </div>
+            )}
+
+            {batchQuotaMsg && !isBatchRunning && (
+              <div className="p-2.5 bg-yellow-50 dark:bg-yellow-950/40 border border-yellow-300 dark:border-yellow-700 text-yellow-900 dark:text-yellow-200 rounded-xl text-xs flex items-center gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-yellow-700 dark:text-yellow-400" />
+                <span>{batchQuotaMsg}</span>
               </div>
             )}
 
@@ -724,7 +785,28 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
 
                   {(activePreviewMode === 'preview' || activePreviewMode === 'split') && (
                     <div className="p-4 bg-stone-50/50 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-xl max-h-[400px] overflow-y-auto prose dark:prose-invert prose-stone max-w-none text-xs">
-                      <Markdown>{generatedMarkdown}</Markdown>
+                      <Markdown
+                        components={{
+                          a: ({ node, href, children, ...props }) => {
+                            const safeHref =
+                              href && /^(https?:\/\/|mailto:|\/|#)/i.test(href) ? href : undefined;
+                            const isExternal = Boolean(safeHref && /^https?:\/\//i.test(safeHref));
+                            return (
+                              <a
+                                href={safeHref}
+                                target={isExternal ? '_blank' : undefined}
+                                rel={isExternal ? 'noopener noreferrer' : undefined}
+                                className="text-amber-700 dark:text-amber-400 underline decoration-amber-600/70 dark:decoration-amber-400/70 underline-offset-2 hover:text-amber-800 dark:hover:text-amber-300 font-medium break-words"
+                                {...props}
+                              >
+                                {children}
+                              </a>
+                            );
+                          },
+                        }}
+                      >
+                        {generatedMarkdown}
+                      </Markdown>
                     </div>
                   )}
                 </div>
@@ -757,22 +839,22 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
                         </p>
                         <ul className="space-y-1 text-yellow-900/90 dark:text-yellow-100/90">
                           {generatedSources.map((src, idx) => {
-                            const hasSafeUrl = /^https?:\/\//i.test(src.uri || '');
+                            const hasSafeUrl = /^https?:\/\//i.test(src.url || '');
                             return (
                               <li key={idx} className="flex items-start gap-1.5">
                                 <span className="text-yellow-700 dark:text-yellow-400">•</span>
                                 {hasSafeUrl ? (
                                   <a
-                                    href={src.uri}
+                                    href={src.url}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className="inline-flex items-center gap-1 underline decoration-yellow-600/60 hover:text-yellow-700 dark:hover:text-yellow-200 break-all"
                                   >
-                                    <span>{src.title || src.uri}</span>
+                                    <span>{src.title || src.url}</span>
                                     <ExternalLink className="w-3 h-3 shrink-0" />
                                   </a>
                                 ) : (
-                                  <span>{src.title || src.uri}</span>
+                                  <span>{src.title || src.url}</span>
                                 )}
                               </li>
                             );
@@ -783,6 +865,16 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
                   </div>
                 )}
 
+                {/* Cover Image Selection (before Save Draft) */}
+                <CoverImagePicker
+                  value={generatedThumbnail}
+                  credit={generatedThumbnailCredit}
+                  category={category}
+                  onChange={setGeneratedThumbnail}
+                  onCreditChange={setGeneratedThumbnailCredit}
+                  onBusyChange={setIsCoverBusy}
+                />
+
                 {/* Publish and Save Action Buttons */}
                 <div className="pt-4 border-t border-stone-200 dark:border-stone-800 flex flex-wrap items-center justify-between gap-3">
                   <div className="text-xs text-stone-400">
@@ -792,7 +884,7 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
                   <div className="flex items-center gap-3">
                     <button
                       type="button"
-                      disabled={isSaving || !generatedMarkdown}
+                      disabled={isSaving || isCoverBusy || !generatedMarkdown}
                       onClick={() => handlePublish(false)}
                       className="px-4 py-2 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 text-xs font-bold rounded-xl transition cursor-pointer disabled:opacity-50"
                     >
@@ -800,7 +892,7 @@ export const AIStudioTab: React.FC<AIStudioTabProps> = ({ onArticleCreated }) =>
                     </button>
                     <button
                       type="button"
-                      disabled={isSaving || !generatedMarkdown}
+                      disabled={isSaving || isCoverBusy || !generatedMarkdown}
                       onClick={() => handlePublish(true)}
                       className="flex items-center gap-2 px-6 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl shadow-md transition cursor-pointer disabled:opacity-50"
                     >

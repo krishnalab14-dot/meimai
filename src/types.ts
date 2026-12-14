@@ -21,6 +21,7 @@ export interface Article {
   content_markdown: string;
   tags: string[];
   thumbnail: string;
+  thumbnail_credit?: string | null;
   published_date: string;
   reading_time: number;
   views: number;

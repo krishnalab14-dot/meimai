@@ -1,6 +1,7 @@
 import React from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Article, CategoryInfo } from '../types';
+import { hasRealCoverImage } from './ArticleCover';
 
 interface SEOHeadProps {
   article?: Article | null;
@@ -14,7 +15,7 @@ interface SEOHeadProps {
 
 const DEFAULT_TITLE = 'மெய்மை | தமிழ் வரலாறு, மர்மங்கள் & அறிவியல் தளம்';
 const DEFAULT_DESCRIPTION = 'தீர்க்கப்படாத மர்மங்கள், மறைக்கப்பட்ட வரலாறு, விண்வெளி & அறிவியல், ஆச்சரியமூட்டும் உண்மைகள் நிறைந்த தமிழ் வரலாற்று & அறிவியல் ஆய்விதழ்.';
-const DEFAULT_IMAGE = 'https://images.unsplash.com/photo-1461360370896-922624d12aa1?auto=format&fit=crop&w=1200&h=630&q=80';
+const DEFAULT_IMAGE_PATH = '/og-image.png';
 const SITE_NAME = 'மெய்மை (Meimai)';
 
 export const SEOHead: React.FC<SEOHeadProps> = ({
@@ -28,17 +29,19 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
 }) => {
   // Determine site URL from window if available
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://meimai.app';
-  
+  const defaultOgImage = `${origin}${DEFAULT_IMAGE_PATH}`;
+  const publisherLogoUrl = `${origin}/apple-touch-icon.png`;
+
   let pageTitle = customTitle || DEFAULT_TITLE;
   let pageDescription = customDescription || DEFAULT_DESCRIPTION;
-  let pageImage = customImage || DEFAULT_IMAGE;
+  let pageImage = customImage && hasRealCoverImage(customImage) ? customImage : defaultOgImage;
   let pageUrl = origin;
   let pageType: 'website' | 'article' = customType || 'website';
 
   if (article) {
     pageTitle = `${article.title} - மெய்மை`;
     pageDescription = article.excerpt || DEFAULT_DESCRIPTION;
-    pageImage = article.thumbnail || DEFAULT_IMAGE;
+    pageImage = hasRealCoverImage(article.thumbnail) ? article.thumbnail : defaultOgImage;
     pageUrl = `${origin}/article/${article.slug || article.id}`;
     pageType = 'article';
   } else if (category) {
@@ -74,7 +77,7 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
           name: SITE_NAME,
           logo: {
             '@type': 'ImageObject',
-            url: DEFAULT_IMAGE,
+            url: publisherLogoUrl,
           },
         },
         inLanguage: 'ta',

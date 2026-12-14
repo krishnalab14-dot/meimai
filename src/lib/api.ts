@@ -22,6 +22,7 @@ export interface GenerateArticleParams {
   category: CategoryId;
   customInstructions?: string;
   saveAsDraft?: boolean;
+  force?: boolean;
 }
 
 export interface GeneratedArticleMetadata {
@@ -38,7 +39,7 @@ export interface GeneratedArticleMetadata {
 
 export interface GeneratedArticleSource {
   title: string;
-  uri: string;
+  url: string;
 }
 
 export interface GeneratedArticleResult {
@@ -266,12 +267,12 @@ function normalizeGeneratedResult(raw: any): GeneratedArticleResult {
 
   const sources: GeneratedArticleSource[] = Array.isArray(raw?.sources)
     ? raw.sources
-        .filter((s: any) => s && (typeof s.title === 'string' || typeof s.uri === 'string'))
+        .filter((s: any) => s && (typeof s.title === 'string' || typeof s.url === 'string' || typeof s.uri === 'string'))
         .map((s: any) => ({
-          title: String(s.title || s.uri || '').trim(),
-          uri: String(s.uri || '').trim(),
+          title: String(s.title || s.url || s.uri || '').trim(),
+          url: String(s.url || s.uri || '').trim(),
         }))
-        .filter((s: GeneratedArticleSource) => Boolean(s.title || s.uri))
+        .filter((s: GeneratedArticleSource) => Boolean(s.title || s.url))
     : [];
 
   const uncertainClaims: string[] = Array.isArray(raw?.uncertain_claims)
@@ -307,6 +308,7 @@ export async function generateArticleWithAI(params: GenerateArticleParams): Prom
       category: params.category,
       customInstructions: params.customInstructions?.trim() || '',
       saveAsDraft: Boolean(params.saveAsDraft),
+      force: Boolean(params.force),
     }),
   });
   return normalizeGeneratedResult(raw);
@@ -341,6 +343,7 @@ export async function generateArticleStreamApi(
       category: params.category,
       customInstructions: params.customInstructions?.trim() || '',
       saveAsDraft: Boolean(params.saveAsDraft),
+      force: Boolean(params.force),
     }),
   });
 
@@ -621,4 +624,76 @@ export async function changeAdminPasswordApi(currentPassword: string, newPasswor
     body: JSON.stringify({ currentPassword, newPassword }),
   });
 }
+
+// ----------------------------------------------------
+// Admin Cover Image Upload & Link Validation Endpoints
+// ----------------------------------------------------
+
+export interface ValidateImageUrlResponse {
+  success: boolean;
+  url: string;
+  contentType?: string;
+  size?: number;
+}
+
+export async function validateImageUrlApi(url: string): Promise<ValidateImageUrlResponse> {
+  return request<ValidateImageUrlResponse>('/api/admin/validate-image-url', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
+  });
+}
+
+export interface UploadAdminImageResponse {
+  success: boolean;
+  url: string;
+  path: string;
+  mime: string;
+  size: number;
+}
+
+export async function uploadAdminImageApi(
+  blob: Blob,
+  filename: string = 'cover.webp'
+): Promise<UploadAdminImageResponse> {
+  const token = getStoredAdminToken();
+  const formData = new FormData();
+  formData.append('file', blob, filename);
+
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+    headers['x-admin-token'] = token;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch('/api/admin/upload-image', {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: formData,
+    });
+  } catch (err: any) {
+    throw new ApiError(
+      'சேவையகத்துடன் இணைக்க முடியவில்லை. இணைய இணைப்பைச் சரிபார்க்கவும்.',
+      0,
+      err
+    );
+  }
+
+  const contentType = response.headers.get('content-type') || '';
+  const data = contentType.includes('application/json')
+    ? await response.json().catch(() => null)
+    : await response.text().catch(() => '');
+
+  if (!response.ok) {
+    const errorMsg =
+      (data && typeof data === 'object' && (data.error || data.message)) ||
+      `படப் பதிவேற்றத்தில் பிழை ஏற்பட்டது (${response.status}).`;
+    throw new ApiError(errorMsg, response.status, data);
+  }
+
+  return data as UploadAdminImageResponse;
+}
+
 

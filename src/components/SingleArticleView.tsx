@@ -30,7 +30,8 @@ import { Article } from '../types';
 import { CATEGORIES } from '../data/categories';
 import { ArticleCard } from './ArticleCard';
 import { SEOHead } from './SEOHead';
-import { OptimizedImage } from './OptimizedImage';
+import { ArticleCover, hasRealCoverImage } from './ArticleCover';
+import { AuthorAvatar } from './AuthorAvatar';
 import { useArticleStore } from '../store/useArticleStore';
 
 interface SingleArticleViewProps {
@@ -57,6 +58,32 @@ const generateHeadingId = (text: string): string => {
     .replace(/[^\w\u0B80-\u0BFF]+/g, '-')
     .replace(/^-+|-+$/g, '');
   return `section-${slug || 'heading'}`;
+};
+
+const ensureClickableSourceLinks = (markdown: string): string => {
+  if (!markdown) return '';
+  const sourcesHeadingRegex = /(^##\s*மூலங்கள்\s*$)/m;
+  const match = markdown.match(sourcesHeadingRegex);
+  if (!match || match.index === undefined) {
+    return markdown;
+  }
+
+  const splitIdx = match.index;
+  const bodyPart = markdown.slice(0, splitIdx);
+  const sourcesPart = markdown.slice(splitIdx);
+
+  // Convert any bare http(s) URLs in the மூலங்கள் section into Markdown links without touching existing [text](url) links
+  const linkedSources = sourcesPart.replace(
+    /(^|[\s(>])((https?:\/\/[^\s)<>]+))/gm,
+    (fullMatch, prefix, url) => {
+      if (prefix === '(') return fullMatch;
+      const cleanUrl = url.replace(/[.,;]+$/, '');
+      const trailing = url.slice(cleanUrl.length);
+      return `${prefix}[${cleanUrl}](${cleanUrl})${trailing}`;
+    }
+  );
+
+  return bodyPart + linkedSources;
 };
 
 export const SingleArticleView: React.FC<SingleArticleViewProps> = ({
@@ -496,10 +523,11 @@ export const SingleArticleView: React.FC<SingleArticleViewProps> = ({
           {/* Author info */}
           <div className="flex items-center justify-between pb-6 border-b border-stone-200 dark:border-stone-800">
             <div className="flex items-center gap-3">
-              <img
-                src={article.author.avatar}
-                alt={article.author.name}
-                className="w-11 h-11 rounded-full object-cover border-2 border-amber-500/30"
+              <AuthorAvatar
+                name={article.author.name}
+                avatar={article.author.avatar}
+                size="lg"
+                className="border-2 border-amber-500/30"
               />
               <div>
                 <p className="text-sm font-bold text-stone-900 dark:text-stone-100">{article.author.name}</p>
@@ -557,15 +585,24 @@ export const SingleArticleView: React.FC<SingleArticleViewProps> = ({
           </div>
         </div>
 
-        {/* Featured Image with Skeleton Placeholder & CDN Optimization */}
-        <div className="rounded-2xl overflow-hidden mb-8 border border-stone-200 dark:border-stone-800 shadow-md max-w-4xl mx-auto">
-          <OptimizedImage
-            src={article.thumbnail}
-            alt={article.title}
-            className="w-full max-h-[500px] object-cover"
-            width={1200}
-          />
-        </div>
+        {/* Featured Image or Neutral Category Placeholder */}
+        <figure className="mb-8 max-w-4xl mx-auto">
+          <div className="rounded-2xl overflow-hidden border border-stone-200 dark:border-stone-800 shadow-md">
+            <ArticleCover
+              src={article.thumbnail}
+              alt={article.title}
+              category={article.category}
+              variant="detail"
+              widthParam={1200}
+              className="w-full max-h-[500px] object-cover"
+            />
+          </div>
+          {hasRealCoverImage(article.thumbnail) && article.thumbnail_credit?.trim() && (
+            <figcaption className="mt-2 px-1 text-xs text-stone-500 dark:text-stone-400 text-right">
+              {article.thumbnail_credit.trim()}
+            </figcaption>
+          )}
+        </figure>
 
         {/* Mobile Table of Contents Accordion */}
         {tocItems.length > 0 && (
@@ -627,10 +664,26 @@ export const SingleArticleView: React.FC<SingleArticleViewProps> = ({
                           <span>{children}</span>
                         </h2>
                       );
+                    },
+                    a: ({ node, href, children, ...props }) => {
+                      const safeHref =
+                        href && /^(https?:\/\/|mailto:|\/|#)/i.test(href) ? href : undefined;
+                      const isExternal = Boolean(safeHref && /^https?:\/\//i.test(safeHref));
+                      return (
+                        <a
+                          href={safeHref}
+                          target={isExternal ? '_blank' : undefined}
+                          rel={isExternal ? 'noopener noreferrer' : undefined}
+                          className="text-amber-700 dark:text-amber-400 underline decoration-amber-600/70 dark:decoration-amber-400/70 underline-offset-2 hover:text-amber-800 dark:hover:text-amber-300 font-medium break-words transition-colors"
+                          {...props}
+                        >
+                          {children}
+                        </a>
+                      );
                     }
                   }}
                 >
-                  {article.content_markdown}
+                  {ensureClickableSourceLinks(article.content_markdown)}
                 </Markdown>
               </div>
             </div>

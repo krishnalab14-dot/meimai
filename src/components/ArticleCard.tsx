@@ -3,7 +3,8 @@ import { Article } from '../types';
 import { CATEGORIES } from '../data/categories';
 import { Clock, Eye, Bookmark, Heart, ArrowUpRight } from 'lucide-react';
 import { useArticleStore } from '../store/useArticleStore';
-import { OptimizedImage } from './OptimizedImage';
+import { ArticleCover } from './ArticleCover';
+import { AuthorAvatar } from './AuthorAvatar';
 
 interface ArticleCardProps {
   article: Article;
@@ -67,11 +68,13 @@ export const ArticleCard: React.FC<ArticleCardProps> = ({
         onClick={handleRead}
         className="relative h-48 w-full overflow-hidden bg-stone-100 dark:bg-stone-800 cursor-pointer"
       >
-        <OptimizedImage
+        <ArticleCover
           src={article.thumbnail}
           alt={article.title}
+          category={article.category}
+          variant="card"
+          widthParam={800}
           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-          width={800}
         />
         
         {/* Category Badge */}
@@ -129,10 +132,10 @@ export const ArticleCard: React.FC<ArticleCardProps> = ({
         {/* Footer info & Actions */}
         <div className="pt-3 border-t border-stone-100 dark:border-stone-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <img
-              src={article.author.avatar}
-              alt={article.author.name}
-              className="w-6 h-6 rounded-full object-cover"
+            <AuthorAvatar
+              name={article.author.name}
+              avatar={article.author.avatar}
+              size="sm"
             />
             <span className="text-xs font-medium text-stone-700 dark:text-stone-300 truncate max-w-[110px]">
               {article.author.name}

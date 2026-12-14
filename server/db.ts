@@ -110,6 +110,10 @@ export function mapRowToArticle(row: any): Article {
     content_markdown: String(row.content_markdown || ""),
     tags: Array.isArray(tags) ? tags : [],
     thumbnail: String(row.thumbnail || ""),
+    thumbnail_credit:
+      typeof row.thumbnail_credit === "string" && row.thumbnail_credit.trim()
+        ? row.thumbnail_credit.trim()
+        : null,
     published_date: String(row.published_date || ""),
     reading_time: Number(row.reading_time) || 5,
     views: Number(row.views) || 0,
@@ -119,10 +123,10 @@ export function mapRowToArticle(row: any): Article {
     author: {
       name: String(row.author_name || "மெய்மை ஆசிரியர் குழு"),
       role: String(row.author_role || "ஆராய்ச்சியாளர்"),
-      avatar: String(
-        row.author_avatar ||
-          "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80"
-      ),
+      avatar:
+        String(row.author_name || "மெய்மை ஆசிரியர் குழு").trim() === "மெய்மை ஆசிரியர் குழு"
+          ? ""
+          : String(row.author_avatar || ""),
     },
   };
 }
@@ -131,6 +135,7 @@ export function mapRowToArticle(row: any): Article {
  * Maps a TypeScript Article model to a database row for Supabase PostgreSQL insertion.
  */
 export function mapArticleToRow(art: Article): any {
+  const authorName = art.author?.name || "மெய்மை ஆசிரியர் குழு";
   return {
     id: art.id,
     slug: art.slug || art.id,
@@ -140,18 +145,20 @@ export function mapArticleToRow(art: Article): any {
     excerpt: art.excerpt,
     content_markdown: art.content_markdown,
     tags: art.tags || [],
-    thumbnail: art.thumbnail,
+    thumbnail: art.thumbnail || "",
+    thumbnail_credit:
+      typeof art.thumbnail_credit === "string" && art.thumbnail_credit.trim()
+        ? art.thumbnail_credit.trim().slice(0, 300)
+        : null,
     published_date: art.published_date || new Date().toISOString().split("T")[0],
     reading_time: Number(art.reading_time) || 5,
     views: Number(art.views) || 0,
     likes: Number(art.likes) || 0,
     featured: Boolean(art.featured),
     status: art.status === "draft" ? "draft" : "published",
-    author_name: art.author?.name || "மெய்மை ஆசிரியர் குழு",
+    author_name: authorName,
     author_role: art.author?.role || "ஆராய்ச்சியாளர்",
-    author_avatar:
-      art.author?.avatar ||
-      "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80",
+    author_avatar: authorName.trim() === "மெய்மை ஆசிரியர் குழு" ? "" : art.author?.avatar || "",
     updated_at: new Date().toISOString(),
   };
 }

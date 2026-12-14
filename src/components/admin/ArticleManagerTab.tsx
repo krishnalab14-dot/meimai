@@ -28,6 +28,8 @@ import { Article, CategoryId } from '../../types';
 import { CATEGORIES } from '../../data/categories';
 import { useArticleStore } from '../../store/useArticleStore';
 import { updateArticleApi, deleteArticleApi, createArticleApi } from '../../lib/api';
+import { ArticleCover } from '../ArticleCover';
+import { CoverImagePicker } from './CoverImagePicker';
 
 interface ArticleManagerTabProps {
   initialEditingArticle?: Article | null;
@@ -81,12 +83,14 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
   const [formContent, setFormContent] = useState('');
   const [formTags, setFormTags] = useState('');
   const [formThumbnail, setFormThumbnail] = useState('');
+  const [formThumbnailCredit, setFormThumbnailCredit] = useState('');
+  const [isCoverBusy, setIsCoverBusy] = useState(false);
   const [formReadingTime, setFormReadingTime] = useState(5);
   const [formFeatured, setFormFeatured] = useState(false);
   const [formStatus, setFormStatus] = useState<'published' | 'draft'>('published');
   const [formAuthorName, setFormAuthorName] = useState('மெய்மை ஆசிரியர் குழு');
   const [formAuthorRole, setFormAuthorRole] = useState('ஆராய்ச்சியாளர் & கட்டுரையாளர்');
-  const [formAuthorAvatar, setFormAuthorAvatar] = useState('https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80');
+  const [formAuthorAvatar, setFormAuthorAvatar] = useState('');
 
   // Preview Mode in Editor
   const [editorMode, setEditorMode] = useState<'edit' | 'preview' | 'split'>('edit');
@@ -117,12 +121,13 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
     setFormContent(article.content_markdown);
     setFormTags(article.tags.join(', '));
     setFormThumbnail(article.thumbnail);
+    setFormThumbnailCredit(article.thumbnail_credit || '');
     setFormReadingTime(article.reading_time || 5);
     setFormFeatured(Boolean(article.featured));
     setFormStatus(article.status === 'draft' ? 'draft' : 'published');
     setFormAuthorName(article.author?.name || 'மெய்மை ஆசிரியர் குழு');
     setFormAuthorRole(article.author?.role || 'ஆராய்ச்சியாளர் & கட்டுரையாளர்');
-    setFormAuthorAvatar(article.author?.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80');
+    setFormAuthorAvatar(article.author?.avatar || '');
     setSaveError(null);
     setSaveSuccess(false);
     setIsEditorOpen(true);
@@ -138,13 +143,14 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
     setFormExcerpt('');
     setFormContent('# புதிய கட்டுரையின் தலைப்பு\n\nஇங்கு உங்கள் கட்டுரையின் உள்ளடக்கத்தை Markdown வடிவில் எழுதவும்...\n\n## துணைத் தலைப்பு\n- முக்கிய புள்ளி 1\n- முக்கிய புள்ளி 2');
     setFormTags('தமிழ், ஆராய்ச்சி, வரலாறு');
-    setFormThumbnail('https://images.unsplash.com/photo-1461360370896-922624d12aa1?auto=format&fit=crop&w=1200&q=80');
+    setFormThumbnail('');
+    setFormThumbnailCredit('');
     setFormReadingTime(5);
     setFormFeatured(false);
     setFormStatus('published');
     setFormAuthorName('மெய்மை ஆசிரியர் குழு');
     setFormAuthorRole('ஆராய்ச்சியாளர் & கட்டுரையாளர்');
-    setFormAuthorAvatar('https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80');
+    setFormAuthorAvatar('');
     setSaveError(null);
     setSaveSuccess(false);
     setIsEditorOpen(true);
@@ -172,14 +178,18 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
       excerpt: formExcerpt.trim() || formContent.substring(0, 160).replace(/[#*`]/g, '') + '...',
       content_markdown: formContent,
       tags: tagsArray.length > 0 ? tagsArray : ['தமிழ்', 'ஆராய்ச்சி'],
-      thumbnail: formThumbnail.trim() || 'https://images.unsplash.com/photo-1461360370896-922624d12aa1?auto=format&fit=crop&w=1200&q=80',
+      thumbnail: formThumbnail.trim(),
+      thumbnail_credit: formThumbnailCredit.trim() || null,
       reading_time: Number(formReadingTime) || 5,
       featured: formFeatured,
       status: formStatus,
       author: {
         name: formAuthorName.trim() || 'மெய்மை ஆசிரியர் குழு',
         role: formAuthorRole.trim() || 'ஆராய்ச்சியாளர்',
-        avatar: formAuthorAvatar.trim() || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80',
+        avatar:
+          (formAuthorName.trim() || 'மெய்மை ஆசிரியர் குழு') === 'மெய்மை ஆசிரியர் குழு'
+            ? ''
+            : formAuthorAvatar.trim(),
       }
     };
 
@@ -391,10 +401,13 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
                     {/* Article Details */}
                     <td className="py-3 px-4 max-w-sm">
                       <div className="flex items-center gap-3">
-                        <img 
-                          src={article.thumbnail} 
-                          alt="" 
-                          className="w-12 h-12 rounded-lg object-cover bg-stone-100 dark:bg-stone-800 shrink-0" 
+                        <ArticleCover
+                          src={article.thumbnail}
+                          alt=""
+                          category={article.category}
+                          variant="thumb"
+                          widthParam={120}
+                          className="w-12 h-12 rounded-lg object-cover shrink-0"
                         />
                         <div className="min-w-0">
                           <p className="font-bold text-stone-900 dark:text-stone-100 truncate">{article.title}</p>
@@ -634,22 +647,20 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
                   />
                 </div>
 
-                {/* Thumbnail */}
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-stone-700 dark:text-stone-300">
-                    முகப்புப் படம் (Image URL)
-                  </label>
-                  <input
-                    type="url"
+                {/* Cover Image Picker (Link / Upload / No image + Credit) */}
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <CoverImagePicker
                     value={formThumbnail}
-                    onChange={(e) => setFormThumbnail(e.target.value)}
-                    placeholder="https://images.unsplash.com/..."
-                    className="w-full px-3 py-2 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    credit={formThumbnailCredit}
+                    category={formCategory}
+                    onChange={setFormThumbnail}
+                    onCreditChange={setFormThumbnailCredit}
+                    onBusyChange={setIsCoverBusy}
                   />
                 </div>
 
                 {/* Tags */}
-                <div className="space-y-1">
+                <div className="lg:col-span-1 space-y-1">
                   <label className="text-xs font-bold text-stone-700 dark:text-stone-300">
                     குறிச்சொற்கள் (Tags - கமாவால் பிரிக்கவும்)
                   </label>
@@ -663,7 +674,7 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
                 </div>
 
                 {/* Status & Featured controls */}
-                <div className="flex items-center gap-4 pt-4">
+                <div className="lg:col-span-2 flex flex-wrap items-center gap-4 pt-4">
                   <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
                     <input
                       type="checkbox"
@@ -714,7 +725,28 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
                   {/* Markdown preview */}
                   {(editorMode === 'preview' || editorMode === 'split') && (
                     <div className="p-4 bg-stone-50/50 dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-xl max-h-[420px] overflow-y-auto prose dark:prose-invert prose-stone max-w-none text-xs">
-                      <Markdown>{formContent || '*எந்த உள்ளடக்கமும் எழுதப்படவில்லை.*'}</Markdown>
+                      <Markdown
+                        components={{
+                          a: ({ node, href, children, ...props }) => {
+                            const safeHref =
+                              href && /^(https?:\/\/|mailto:|\/|#)/i.test(href) ? href : undefined;
+                            const isExternal = Boolean(safeHref && /^https?:\/\//i.test(safeHref));
+                            return (
+                              <a
+                                href={safeHref}
+                                target={isExternal ? '_blank' : undefined}
+                                rel={isExternal ? 'noopener noreferrer' : undefined}
+                                className="text-amber-700 dark:text-amber-400 underline decoration-amber-600/70 dark:decoration-amber-400/70 underline-offset-2 hover:text-amber-800 dark:hover:text-amber-300 font-medium break-words"
+                                {...props}
+                              >
+                                {children}
+                              </a>
+                            );
+                          },
+                        }}
+                      >
+                        {formContent || '*எந்த உள்ளடக்கமும் எழுதப்படவில்லை.*'}
+                      </Markdown>
                     </div>
                   )}
                 </div>
@@ -768,7 +800,7 @@ export const ArticleManagerTab: React.FC<ArticleManagerTabProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSaving}
+                  disabled={isSaving || isCoverBusy}
                   className="flex items-center gap-2 px-6 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl shadow-sm transition disabled:opacity-50 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />

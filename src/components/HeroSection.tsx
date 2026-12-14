@@ -3,6 +3,8 @@ import { Article } from '../types';
 import { CATEGORIES } from '../data/categories';
 import { Clock, Eye, Sparkles, ChevronRight, Bookmark } from 'lucide-react';
 import { useArticleStore } from '../store/useArticleStore';
+import { ArticleCover, hasRealCoverImage } from './ArticleCover';
+import { AuthorAvatar } from './AuthorAvatar';
 
 interface HeroSectionProps {
   article?: Article;
@@ -13,11 +15,11 @@ interface HeroSectionProps {
 }
 
 const DID_YOU_KNOW_FACTS = [
-  'வைகைக் கரையில் உள்ள கீழடி அகழ்வாராய்ச்சி கிமு 6-ஆம் நூற்றாண்டைச் சேர்ந்தது என நிரூபிக்கப்பட்டுள்ளது.',
-  'ஜேம்ஸ் வெப் தொலைநோக்கியில் உள்ள தங்கக் கண்ணாடிகள் 1350 கோடி ஆண்டுகளுக்கு முந்தைய ஒளியைப் படம்பிடிக்கின்றன.',
-  'முதலாம் இராஜேந்திர சோழன் தென்கிழக்கு ஆசியாவின் 14 பெரும் துறைமுகங்களை வென்று சோழர்களின் ஏரியாக மாற்றினார்.',
-  'பெர்முடா முக்கோணத்தில் கடலடி மீத்தேன் வாயு வெடிப்புகள் மற்றும் முரட்டு அலைகளே விபத்துகளுக்கு முக்கிய காரணம்.',
-  'மனித மூளை விழித்திருக்கும் போது 12-25W மின்சாரத்தை உற்பத்தி செய்கிறது, இது ஒரு எல்.இ.டி பல்பை எரிக்கப் போதுமானது.'
+  'கீழடி அகழாய்வில் கிடைத்த ஒரு கரிமத் தேதி சுமார் கி.மு. 580-ஐச் சுட்டுகிறது. இதன் முக்கியத்துவம் குறித்து ஆய்வாளர்களிடையே விவாதம் உள்ளது.',
+  'ஜேம்ஸ் வெப் தொலைநோக்கியின் முதன்மைக் கண்ணாடி, தங்க முலாம் பூசப்பட்ட 18 அறுகோணப் பாகங்களால் ஆனது.',
+  'முதலாம் இராஜேந்திர சோழன் 1025-ஆம் ஆண்டு கடல் கடந்து கடாரம் உள்ளிட்ட பகுதிகளைத் தாக்கியதாகக் கல்வெட்டுகள் கூறுகின்றன.',
+  'பெர்முடா முக்கோணத்தில் கப்பல்கள் காணாமல் போவது மற்ற பரபரப்பான கடல் பகுதிகளை விட அதிகம் என்பதற்கு ஆதாரம் இல்லை என்று பல ஆய்வுகள் கூறுகின்றன.',
+  'மனித மூளை ஓய்வில் சுமார் 20 வாட் ஆற்றலைப் பயன்படுத்துகிறது; இது உடலின் மொத்த ஆற்றலில் சுமார் ஐந்தில் ஒரு பங்கு.'
 ];
 
 export const HeroSection: React.FC<HeroSectionProps> = ({
@@ -92,9 +94,12 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
       <div className="relative rounded-2xl overflow-hidden border border-stone-200 dark:border-stone-800 bg-stone-900 text-white shadow-xl">
         {/* Background Image with Gradient Overlay */}
         <div className="absolute inset-0 z-0">
-          <img
+          <ArticleCover
             src={article.thumbnail}
             alt={article.title}
+            category={article.category}
+            variant="hero"
+            widthParam={1400}
             className="w-full h-full object-cover opacity-35 scale-105 transition-transform duration-700 hover:scale-100"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-stone-950 via-stone-950/80 to-transparent" />
@@ -132,10 +137,11 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
           {/* Author, Date, Actions */}
           <div className="flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-white/10">
             <div className="flex items-center gap-3">
-              <img
-                src={article.author.avatar}
-                alt={article.author.name}
-                className="w-10 h-10 rounded-full border-2 border-amber-500/60 object-cover"
+              <AuthorAvatar
+                name={article.author.name}
+                avatar={article.author.avatar}
+                size="md"
+                className="border-2 border-amber-500/60"
               />
               <div>
                 <p className="text-sm font-semibold text-white">{article.author.name}</p>
@@ -169,6 +175,12 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
           </div>
         </div>
       </div>
+
+      {hasRealCoverImage(article.thumbnail) && article.thumbnail_credit?.trim() && (
+        <p className="mt-2 px-1 text-xs text-stone-500 dark:text-stone-400 text-right">
+          {article.thumbnail_credit.trim()}
+        </p>
+      )}
     </section>
   );
 };

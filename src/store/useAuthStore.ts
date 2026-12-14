@@ -18,18 +18,14 @@ interface AuthState {
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
-  isAdmin: !!getStoredAdminToken(),
+  isAdmin: false,
   isLoading: false,
   isCheckingSession: false,
   error: null,
   isLoginModalOpen: false,
 
   checkSession: async () => {
-    const existingToken = getStoredAdminToken();
-    if (existingToken) {
-      set({ isAdmin: true });
-    }
-    set({ isCheckingSession: true });
+    saveStoredAdminToken(null); // remove legacy local token; session cookie is authoritative\n    set({ isCheckingSession: true });
     try {
       const res = await checkAdminSession();
       if (!res.isAdmin) {
@@ -39,23 +35,14 @@ export const useAuthStore = create<AuthState>((set) => ({
       }
       set({ isAdmin: true, isCheckingSession: false });
       return true;
-    } catch {
-      // If server check fails (e.g. offline/network glitch), rely on locally stored valid token
-      const hasToken = !!getStoredAdminToken();
-      set({ isAdmin: hasToken, isCheckingSession: false });
-      return hasToken;
-    }
+    } catch {\n      // Network failure is not proof of authentication. Fail closed and allow retry.\n      set({ isAdmin: false, isCheckingSession: false });\n      return false;\n    }
   },
 
   login: async (password: string) => {
     set({ isLoading: true, error: null });
     try {
       const res = await adminLogin(password);
-      if (res.success) {
-        if (res.token) {
-          saveStoredAdminToken(res.token);
-        }
-        set({ isAdmin: true, isLoading: false, isLoginModalOpen: false, error: null });
+      if (res.success) {\n        saveStoredAdminToken(null);\n        set({ isAdmin: true, isLoading: false, isLoginModalOpen: false, error: null });
         return true;
       } else {
         set({ error: res.message || 'உள்நுழைவு தோல்வியடைந்தது.', isLoading: false });

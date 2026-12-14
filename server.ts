@@ -107,7 +107,19 @@ app.set("trust proxy", 1);
 // HTTP Security Headers using Helmet (configured to allow external image CDN and Vite SPA assets)
 app.use(
   helmet({
-    contentSecurityPolicy: false,
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        baseUri: ["'self'"],
+        objectSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+        imgSrc: ["'self'", "data:", "blob:", "https:"],
+        styleSrc: ["'self'", "'unsafe-inline'", "https:"],
+        scriptSrc: ["'self'", "'unsafe-inline'", "https:"],
+        connectSrc: ["'self'", "https:", "wss:"],
+        fontSrc: ["'self'", "data:", "https:"],
+      },
+    },
     crossOriginResourcePolicy: { policy: "cross-origin" },
   })
 );
@@ -261,44 +273,6 @@ async function verifyAdminPasswordAsync(inputPassword: string): Promise<boolean>
   }
 }
 
-// Generate signed, expiring admin authentication token (7-day expiry)
-function createAdminToken(): string {
-  const now = Date.now();
-  const payload = {
-    isAdmin: true,
-    issuedAt: now,
-    exp: now + ADMIN_TOKEN_TTL_MS,
-  };
-  const payloadB64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const signature = crypto.createHmac("sha256", SESSION_SECRET).update(payloadB64).digest("base64url");
-  return `${payloadB64}.${signature}`;
-}
-
-// Verify signed admin authentication token and enforce expiration
-function verifyAdminToken(token: string): boolean {
-  if (!token || typeof token !== "string") return false;
-  const parts = token.split(".");
-  if (parts.length !== 2) return false;
-  const [payloadB64, signature] = parts;
-  const expectedSignature = crypto.createHmac("sha256", SESSION_SECRET).update(payloadB64).digest("base64url");
-
-  const sigBuf = Buffer.from(signature);
-  const expBuf = Buffer.from(expectedSignature);
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-    return false;
-  }
-
-  try {
-    const payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf-8"));
-    if (payload?.isAdmin !== true) return false;
-    if (typeof payload?.exp !== "number" || !Number.isFinite(payload.exp)) return false;
-    if (Date.now() > payload.exp) return false;
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 // Helper to check if the current request belongs to an authenticated admin
 function isAdminRequest(req: express.Request): boolean {
   if (getAdminAuthConfigError()) {
@@ -309,14 +283,10 @@ function isAdminRequest(req: express.Request): boolean {
     return true;
   }
 
-  const authHeader = req.headers.authorization;
-  const bearerToken = authHeader && authHeader.startsWith("Bearer ") ? authHeader.substring(7) : null;
-  const customHeaderToken = (req.headers["x-admin-token"] as string) || bearerToken;
-
-  return !!(customHeaderToken && verifyAdminToken(customHeaderToken));
+  return false;
 }
 
-// Middleware to protect admin-only routes (supports both session cookies and Bearer/Header tokens)
+// Middleware to protect admin-only routes using server-side session cookies only
 function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
   if (isAdminRequest(req)) {
     return next();
@@ -344,10 +314,8 @@ app.post("/api/admin/login", loginRateLimiter, async (req, res) => {
     const isValid = await verifyAdminPasswordAsync(password);
     if (isValid) {
       (req.session as any).isAdmin = true;
-      const token = createAdminToken();
       return res.json({ 
         success: true, 
-        token, 
         message: "வெற்றிகரமாக உள்நுழைந்துள்ளீர்கள் (Login successful)." 
       });
     } else {
@@ -386,8 +354,8 @@ app.post("/api/admin/change-password", requireAdmin, async (req, res) => {
     if (!currentPassword || typeof currentPassword !== "string") {
       return res.status(400).json({ error: "தற்போதைய கடவுச்சொல்லை உள்ளிடவும்." });
     }
-    if (!newPassword || typeof newPassword !== "string" || newPassword.length < 4) {
-      return res.status(400).json({ error: "புதிய கடவுச்சொல் குறைந்தது 4 எழுத்துக்கள் இருக்க வேண்டும்." });
+    if (!newPassword || typeof newPassword !== "string" || newPassword.length < 12) {
+      return res.status(400).json({ error: "புதிய கடவுச்சொல் குறைந்தது 12 எழுத்துக்கள் இருக்க வேண்டும்." });
     }
     const isValid = await verifyAdminPasswordAsync(currentPassword);
     if (!isValid) {
@@ -395,7 +363,11 @@ app.post("/api/admin/change-password", requireAdmin, async (req, res) => {
     }
     const hashedPassword = await hashAdminPassword(newPassword);
     await setSiteSetting("custom_admin_password", hashedPassword);
-    res.json({ success: true, message: "நிர்வாகி கடவுச்சொல் வெற்றிகரமாக மாற்றப்பட்டது." });
+    req.session.destroy((destroyErr) => {
+      if (destroyErr) return res.status(500).json({ error: "பழைய session-ஐ முடிப்பதில் பிழை ஏற்பட்டது. மீண்டும் உள்நுழையவும்." });
+      res.clearCookie("connect.sid", { httpOnly: true, sameSite: "lax", secure: IS_PRODUCTION });
+      return res.json({ success: true, message: "கடவுச்சொல் மாற்றப்பட்டது. பாதுகாப்புக்காக மீண்டும் உள்நுழையவும்." });
+    });
   } catch (err: any) {
     console.error("Change password error:", err);
     res.status(500).json({ error: "கடவுச்சொல்லை மாற்றுவதில் பிழை ஏற்பட்டது." });

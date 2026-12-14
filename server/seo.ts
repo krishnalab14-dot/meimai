@@ -28,6 +28,10 @@ function escapeHtml(str: string): string {
 }
 
 export function getBaseUrl(req: express.Request): string {
+  const configuredUrl = process.env.APP_URL?.trim();
+  if (configuredUrl) {
+    return configuredUrl.replace(/\/+$/, "");
+  }
   const protocol = req.headers["x-forwarded-proto"] || req.protocol || "http";
   const host = req.headers["x-forwarded-host"] || req.headers.host || "localhost:3000";
   return `${protocol}://${host}`;

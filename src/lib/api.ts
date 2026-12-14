@@ -83,7 +83,16 @@ export class ApiError extends Error {
 
 const ADMIN_TOKEN_KEY = 'meimai_admin_token_v1';
 
-export function getStoredAdminToken(): string | null {\n  if (typeof window === 'undefined') return null;\n  try { localStorage.removeItem(ADMIN_TOKEN_KEY); } catch { /* storage may be unavailable */ }\n  return null;\n}\n\nexport function saveStoredAdminToken(_token: string | null): void {\n  if (typeof window === 'undefined') return;\n  try { localStorage.removeItem(ADMIN_TOKEN_KEY); } catch { /* storage may be unavailable */ }\n}\n
+export function getStoredAdminToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try { localStorage.removeItem(ADMIN_TOKEN_KEY); } catch { /* storage may be unavailable */ }
+  return null;
+}
+
+export function saveStoredAdminToken(_token: string | null): void {
+  if (typeof window === 'undefined') return;
+  try { localStorage.removeItem(ADMIN_TOKEN_KEY); } catch { /* storage may be unavailable */ }
+}
 /**
  * Core API Client with unified error interception and parsing
  */

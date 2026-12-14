@@ -25,7 +25,8 @@ export const useAuthStore = create<AuthState>((set) => ({
   isLoginModalOpen: false,
 
   checkSession: async () => {
-    saveStoredAdminToken(null); // remove legacy local token; session cookie is authoritative\n    set({ isCheckingSession: true });
+    saveStoredAdminToken(null); // remove legacy local token; session cookie is authoritative
+    set({ isCheckingSession: true });
     try {
       const res = await checkAdminSession();
       if (!res.isAdmin) {
@@ -35,14 +36,20 @@ export const useAuthStore = create<AuthState>((set) => ({
       }
       set({ isAdmin: true, isCheckingSession: false });
       return true;
-    } catch {\n      // Network failure is not proof of authentication. Fail closed and allow retry.\n      set({ isAdmin: false, isCheckingSession: false });\n      return false;\n    }
+    } catch {
+      // Network failure is not proof of authentication. Fail closed and allow retry.
+      set({ isAdmin: false, isCheckingSession: false });
+      return false;
+    }
   },
 
   login: async (password: string) => {
     set({ isLoading: true, error: null });
     try {
       const res = await adminLogin(password);
-      if (res.success) {\n        saveStoredAdminToken(null);\n        set({ isAdmin: true, isLoading: false, isLoginModalOpen: false, error: null });
+      if (res.success) {
+        saveStoredAdminToken(null);
+        set({ isAdmin: true, isLoading: false, isLoginModalOpen: false, error: null });
         return true;
       } else {
         set({ error: res.message || 'உள்நுழைவு தோல்வியடைந்தது.', isLoading: false });

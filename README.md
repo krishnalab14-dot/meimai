@@ -27,7 +27,7 @@ npm run build
 npm start
 ```
 
-Set `NODE_ENV=production`, `PORT`, `SESSION_SECRET`, `ADMIN_PASSWORD`, `GEMINI_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `SUPABASE_ANON_KEY` in the hosting provider.
+Set `NODE_ENV=production`, `PORT`, `SESSION_SECRET`, `ADMIN_PASSWORD`, `GEMINI_API_KEY`, `SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY` in the hosting provider.
 
 - `PORT` defaults to `3000`.
 - `SESSION_SECRET` must be a long random value.
@@ -53,7 +53,6 @@ docker run --rm -p 3000:3000 \
   -e GEMINI_API_KEY='replace-with-the-server-api-key' \
   -e SUPABASE_URL='replace-with-the-project-url' \
   -e SUPABASE_SERVICE_ROLE_KEY='replace-with-the-service-role-key' \
-  -e SUPABASE_ANON_KEY='replace-with-the-public-anon-key' \
   -e APP_URL='https://your-domain.example' \
   meimai
 ```

@@ -3,22 +3,25 @@ import { Article, CategoryId, ScheduledTopic, NewsletterSubscriber, CategoryInfo
 import { INITIAL_ARTICLES } from "../src/data/initialArticles";
 import { CATEGORY_LIST, CATEGORIES } from "../src/data/categories";
 
+const IS_PRODUCTION = process.env.NODE_ENV === "production";
+
 let supabaseClient: SupabaseClient | null = null;
 let isInitialized = false;
 
 /**
- * Returns true if Supabase URL and at least one API key are configured in the environment.
+ * Returns true if SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are configured in the environment.
  */
 export function isSupabaseConfigured(): boolean {
   const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   return Boolean(url && url.trim() && key && key.trim());
 }
 
 /**
- * Lazily initializes and returns the Supabase client.
- * Prioritizes SUPABASE_SERVICE_ROLE_KEY (for backend administrative DB access),
- * falling back to SUPABASE_ANON_KEY.
+ * Lazily initializes and returns the Supabase client using SUPABASE_URL and
+ * SUPABASE_SERVICE_ROLE_KEY (for backend administrative DB access; anon key is not used).
+ * Throws an Error in production if either variable is missing; returns null in development
+ * so callers can fall back to the in-memory store.
  */
 export function getSupabase(): SupabaseClient | null {
   if (supabaseClient) {
@@ -26,9 +29,14 @@ export function getSupabase(): SupabaseClient | null {
   }
 
   const url = process.env.SUPABASE_URL?.trim();
-  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY)?.trim();
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
 
   if (!url || !key) {
+    if (IS_PRODUCTION) {
+      throw new Error(
+        "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set in production (anon key is not used)."
+      );
+    }
     return null;
   }
 
